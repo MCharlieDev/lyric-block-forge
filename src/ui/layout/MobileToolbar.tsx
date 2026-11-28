@@ -30,7 +30,10 @@ export function MobileToolbar() {
         <button
           type="button"
           title="日志"
-          onClick={() => setIsLogOpen(true)}
+          onClick={() => {
+            setIsOpOpen(false)
+            setIsLogOpen((v) => !v)
+          }}
           className="flex h-full flex-1 items-center justify-center text-neutral-400 transition-colors hover:text-neutral-200 active:text-accent"
         >
           <svg
@@ -52,7 +55,10 @@ export function MobileToolbar() {
         <button
           type="button"
           title="操作"
-          onClick={() => setIsOpOpen(true)}
+          onClick={() => {
+            setIsLogOpen(false)
+            setIsOpOpen((v) => !v)
+          }}
           className="flex h-full flex-1 items-center justify-center text-neutral-400 transition-colors hover:text-neutral-200 active:text-accent"
         >
           <svg

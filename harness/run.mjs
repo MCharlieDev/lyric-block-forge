@@ -6348,6 +6348,71 @@ async function testBV(cdp, checks) {
       J({ snapped, low }),
     )
 
+    // BV.g：底栏按钮二次点击收起 + 两个抽屉互斥 + 重开仍全展开
+    const clickToolbar = async (title) =>
+      ev(
+        cdp,
+        `(function(){
+          var btn = document.querySelector('[data-mobile-toolbar] button[title="${title}"]');
+          if (btn === null) return false;
+          btn.click();
+          return true;
+        })()`,
+      )
+
+    // 先让 30vh 档的同一实例通过按钮收起，避免复用旧位移
+    await clickToolbar('日志')
+    await sleep(250)
+
+    await clickToolbar('日志')
+    await sleep(250)
+    const firstTop = await ev(
+      cdp,
+      `(function(){
+        var p = document.querySelector('[data-sheet-panel]');
+        return p === null ? null : p.getBoundingClientRect().top;
+      })()`,
+    )
+
+    await clickToolbar('日志')
+    await sleep(250)
+    const closedByButton = await ev(cdp, `document.querySelector('[data-sheet-panel]') === null`)
+
+    await clickToolbar('日志')
+    await sleep(250)
+    const reopenedTop = await ev(
+      cdp,
+      `(function(){
+        var p = document.querySelector('[data-sheet-panel]');
+        return p === null ? null : p.getBoundingClientRect().top;
+      })()`,
+    )
+
+    await clickToolbar('操作')
+    await sleep(300)
+    const switched = await ev(
+      cdp,
+      `(function(){
+        return {
+          logGone: document.querySelector('[data-log-variant="sheet"]') === null,
+          opPanel: document.querySelector('[data-operation-panel]') !== null,
+          sheets: document.querySelectorAll('[data-sheet-panel]').length
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.g 底栏按钮二次点击收起：再点日志移除面板 / 第三次重开仍全展开（top 误差 <=1px）/ 日志开着点操作只留操作面板',
+      firstTop !== null &&
+        closedByButton === true &&
+        reopenedTop !== null &&
+        Math.abs(reopenedTop - firstTop) <= 1 &&
+        switched.logGone === true &&
+        switched.opPanel === true &&
+        switched.sheets === 1,
+      J({ firstTop, closedByButton, reopenedTop, switched }),
+    )
+
     // 收尾：收起抽屉，避免影响后续组
     await ev(
       cdp,
