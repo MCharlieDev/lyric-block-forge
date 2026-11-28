@@ -21,3 +21,4 @@ harness/.tmp/
 harness/silence-60s.wav
 .trae/
 .context/
+node_modules.orig/
