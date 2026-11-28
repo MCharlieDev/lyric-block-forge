@@ -13,8 +13,7 @@
     "test": "vitest run",
     "harness": "node harness/launch.mjs",
     "harness:keep": "node harness/launch.mjs --keep-alive",
-    "baseline:sync": "node scripts/sync-baseline.mjs",
-    "deploy": "vite build && gh-pages -d dist --nojekyll"
+    "baseline:sync": "node scripts/sync-baseline.mjs"
   },
   "dependencies": {
     "mammoth": "^1.13.0",
