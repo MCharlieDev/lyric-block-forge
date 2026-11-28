@@ -1155,11 +1155,42 @@ async function wheelAt(cdp, x, y, deltaX, deltaY, modifiers = 0) {
 function pressAt(cdp, x, y, modifiers = 0) {
   return mouse(cdp, 'mousePressed', x, y, { buttons: 1, modifiers })
 }
+
 function moveTo(cdp, x, y, modifiers = 0) {
   return mouse(cdp, 'mouseMoved', x, y, { buttons: 1, button: 'left', modifiers })
 }
 function releaseAt(cdp, x, y, modifiers = 0) {
   return mouse(cdp, 'mouseReleased', x, y, { buttons: 0, modifiers })
+}
+
+/**
+ * 真实触摸事件（需先 `Emulation.setTouchEmulationEnabled`）。
+ *
+ * `points` 是**当前全部按下**的手指；`touchEnd` / `touchCancel` 一律传空数组，
+ * 由浏览器按缓存位置抬起（与 Puppeteer Touchscreen 同口径）。
+ */
+function touch(cdp, type, points) {
+  return cdp.send('Input.dispatchTouchEvent', {
+    type,
+    touchPoints: points.map((p) => ({
+      x: p.x, y: p.y, id: p.id ?? 0, radiusX: 4, radiusY: 4, force: 1,
+    })),
+  })
+}
+
+async function touchStart(cdp, points) {
+  await touch(cdp, 'touchStart', points)
+  await sleep(40)
+}
+
+async function touchMove(cdp, points) {
+  await touch(cdp, 'touchMove', points)
+  await sleep(30)
+}
+
+async function touchEnd(cdp) {
+  await touch(cdp, 'touchEnd', [])
+  await sleep(60)
 }
 
 /**
@@ -6429,6 +6460,153 @@ async function testBV(cdp, checks) {
   }
 }
 
+// BW：移动端触屏手势（单指平移 / 滑条命中区 / 双指捏合 / 页面不缩放 / 桌面零变化）
+async function testBW(cdp, checks) {
+  const NARROW = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true }
+  const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }
+  const WAVE_RECT = `(function(){
+    var el = document.querySelector('[data-waveform-layer]');
+    if (el === null) return null;
+    var r = el.getBoundingClientRect();
+    return {
+      left: r.left, top: r.top, width: r.width, height: r.height,
+      cx: r.left + r.width / 2, cy: r.top + r.height / 2
+    };
+  })()`
+
+  try {
+    await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
+    await sleep(250)
+    await setupAudio(cdp)
+
+    const wave = await ev(cdp, WAVE_RECT)
+    if (wave === null) throw new Error('no [data-waveform-layer]')
+    // 任务书要求：回报 375×667 下波形层可点高度实测值（<40px 先报，不自行扩到歌词轨）
+    console.log(`  [INFO] BW 375×667 [data-waveform-layer] 可点高度 = ${Math.round(wave.height)}px`)
+    const tx = Math.round(wave.cx)
+    const ty = Math.round(wave.cy)
+
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+    await sleep(120)
+
+    // BW.a / BW.b：单指横拖波形（向右 → viewStart 增大），3 次 move 逐次采样
+    const aSetup = await setView(cdp, 0, 6000)
+    const ppms0 = aSetup.info.pixelsPerMs
+    const a0 = await viewStart(cdp)
+    const aSamples = []
+    await touchStart(cdp, [{ x: tx, y: ty, id: 1 }])
+    for (let i = 1; i <= 3; i += 1) {
+      await touchMove(cdp, [{ x: tx + 30 * i, y: ty, id: 1 }])
+      aSamples.push(await viewStart(cdp))
+    }
+    await touchEnd(cdp)
+    await sleep(120)
+    const a1 = await viewStart(cdp)
+    const aEff = aSamples.filter((v, i) => v > (i === 0 ? a0 : aSamples[i - 1]) + 0.5).length
+    assert(
+      checks,
+      'BW.a 触摸横拖波形 → viewStartMs 位移 ≥ 40px 等效，且 3 次 move 中 ≥2 次生效',
+      aEff >= 2 && (a1 - a0) * ppms0 >= 40,
+      `eff=${aEff}, dxPx=${((a1 - a0) * ppms0).toFixed(1)}`,
+    )
+    const aInfo = await viewGeom(cdp)
+    assert(
+      checks,
+      'BW.b 触摸横拖波形不改 pixelsPerMs（纯平移）',
+      Math.abs(aInfo.pixelsPerMs - ppms0) / ppms0 <= 0.01,
+      `${ppms0} -> ${aInfo.pixelsPerMs}`,
+    )
+
+    // BW.c：触摸拖拇指 → 位移达「手指距离 ÷ factor」的 80% 以上
+    const cSetup = await setView(cdp, 0, 6000)
+    const c0 = await viewStart(cdp)
+    const cInfo = cSetup.info
+    const factor = Math.min(1, cInfo.viewportWidthPx / (cInfo.durationMs * cInfo.pixelsPerMs))
+    const th = await ev(cdp, '__lrc.scrollbarThumbRect()')
+    if (th === null) throw new Error('no scrollbar thumb')
+    const hx = Math.round(th.x)
+    const hy = Math.round(th.y)
+    await touchStart(cdp, [{ x: hx, y: hy, id: 1 }])
+    for (let i = 1; i <= 3; i += 1) {
+      await touchMove(cdp, [{ x: hx + 20 * i, y: hy, id: 1 }])
+    }
+    await touchEnd(cdp)
+    await sleep(120)
+    const c1 = await viewStart(cdp)
+    const cScrollPx = (c1 - c0) * cInfo.pixelsPerMs
+    const cExpectPx = 60 / factor
+    assert(
+      checks,
+      'BW.c 触摸拖拇指 → 滚动位移达「距离 ÷ factor」的 80% 以上（修复前只走 16px 且 cancel）',
+      factor > 0 && factor < 1 && cScrollPx >= cExpectPx * 0.8,
+      `scrollPx=${cScrollPx.toFixed(1)} / expect=${cExpectPx.toFixed(1)} (factor=${factor.toFixed(4)})`,
+    )
+
+    // BW.d：双指距离 60 → 120（2×）→ pixelsPerMs 2×（容差 ±10%）
+    const dSetup = await setView(cdp, 0, 6000)
+    const dP0 = dSetup.info.pixelsPerMs
+    await touchStart(cdp, [
+      { x: tx - 30, y: ty, id: 1 },
+      { x: tx + 30, y: ty, id: 2 },
+    ])
+    await touchMove(cdp, [
+      { x: tx - 40, y: ty, id: 1 },
+      { x: tx + 40, y: ty, id: 2 },
+    ])
+    await touchMove(cdp, [
+      { x: tx - 50, y: ty, id: 1 },
+      { x: tx + 50, y: ty, id: 2 },
+    ])
+    await touchMove(cdp, [
+      { x: tx - 60, y: ty, id: 1 },
+      { x: tx + 60, y: ty, id: 2 },
+    ])
+    await sleep(80)
+    const dP1 = (await viewGeom(cdp)).pixelsPerMs
+    // 页面缩放会改 visualViewport.scale / innerWidth，必须在双指仍按下时读取
+    const viewport = await ev(
+      cdp,
+      `({ scale: window.visualViewport ? window.visualViewport.scale : null, innerWidth: window.innerWidth })`,
+    )
+    await touchEnd(cdp)
+    await sleep(120)
+    const dRatio = dP1 / dP0
+    assert(
+      checks,
+      'BW.d 双指距离 2× → pixelsPerMs 2×（容差 ±10%）',
+      dRatio >= 1.8 && dRatio <= 2.2,
+      `ratio=${dRatio.toFixed(3)} (${dP0} -> ${dP1})`,
+    )
+    assert(
+      checks,
+      'BW.e 捏合后页面未缩放：visualViewport.scale === 1 且 innerWidth === 375',
+      viewport !== null && viewport.scale === 1 && viewport.innerWidth === 375,
+      J(viewport),
+    )
+
+    // BW.f：桌面零变化 —— 鼠标横拖波形不动视口（先关掉触摸模拟，避免鼠标被转成触摸）
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await sleep(120)
+    await setView(cdp, 0, 6000)
+    const f0 = await viewStart(cdp)
+    await mouse(cdp, 'mousePressed', tx, ty, { buttons: 1 })
+    await sleep(30)
+    await mouse(cdp, 'mouseMoved', tx - 30, ty, { buttons: 1, button: 'left' })
+    await sleep(30)
+    await mouse(cdp, 'mouseMoved', tx - 60, ty, { buttons: 1, button: 'left' })
+    await sleep(30)
+    await mouse(cdp, 'mouseReleased', tx - 60, ty, { buttons: 0 })
+    await sleep(120)
+    const f1 = await viewStart(cdp)
+    assert(checks, 'BW.f 鼠标横拖波形不改 viewStartMs（桌面零变化）', Math.abs(f1 - f0) <= 1, `${f0} -> ${f1}`)
+  } finally {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
+    await sleep(100)
+    await reset(cdp)
+  }
+}
+
 const TESTS = [
   ['A', '多选拖动 → 一条 selection-offset 整组等量位移', testA],
   ['B', '拖动中零 store 写入', testB],
@@ -6505,6 +6683,7 @@ const TESTS = [
   ['BT', '移动端操作面板：按钮集合 / 速率档位 / 拖到底关闭', testBT],
   ['BU', '移动端高度分割线：初始 58% / 拖拽跟手 / 双向 20% 夹紧 / 桌面不渲染', testBU],
   ['BV', '移动端日志抽屉：真实面板 / 单滚动容器 / 表头固定 / 触屏尺寸 / 筛选弹层与遮罩 / 30vh 不塌陷', testBV],
+  ['BW', '移动端触屏手势：波形单指平移 / 滑条拇指拖动 / 双指缩放 / 页面不缩放 / 桌面零变化', testBW],
 ]
 
 async function main() {

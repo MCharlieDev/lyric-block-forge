@@ -12,7 +12,7 @@ import { PlayheadLayer } from './PlayheadLayer'
 import { PlayheadOffscreenHint } from './PlayheadOffscreenHint'
 import { TimeRuler } from './TimeRuler'
 import { WaveformLayer } from './WaveformLayer'
-import { WHEEL_MULTIPLIER } from './constants'
+import { DRAG_THRESHOLD_PX, WHEEL_MULTIPLIER } from './constants'
 import { useTimelineViewportKernel, useViewportRef } from './useTimelineViewport'
 import { TimelineViewportContext } from './viewportContext'
 
@@ -130,6 +130,179 @@ export function TimelineStrip() {
     return () => kernel.setWheelSettleHandler(null)
   }, [adapters, kernel])
 
+  // 触屏手势（pinch 缩放 / 单指平移）：桌面鼠标路径完全不走这里。
+  // 监听挂在根容器的捕获阶段 —— 歌词块与播放头热区会 stopPropagation，
+  // 只有捕获阶段才能同时看到全部手指、又不干扰它们自己的手势。
+  useEffect(() => {
+    const element = rootRef.current
+    if (element === null) return
+
+    const pointers = new Map<number, { x: number; y: number }>()
+    let firstIsLyricBlock = false
+    let firstInScrollbar = false
+    let pan: {
+      pointerId: number
+      startX: number
+      startY: number
+      startScrollPx: number
+      active: boolean
+    } | null = null
+    let pinch: { ids: [number, number]; lastDist: number } | null = null
+    /** 本次手势是否已挂起跟随（只有真开始拖动 / 缩放才挂起，轻点不挂起）。 */
+    let suspended = false
+    /** 本次手势是否发生过位移（决定松手后是否 snap 拉回）。 */
+    let moved = false
+
+    const scrollPx = (): number => {
+      const view = kernel.getFrame().view
+      return view.startMs * view.pixelsPerMs
+    }
+
+    /** 与滚动条 `beginPanGesture` 同口径：按设置真暂停音频 + B 模式进入暂停跟随。 */
+    const beginGesture = (): void => {
+      const settings = useSettingsStore.getState().settings
+      pauseAudioOnGesture(adapters, settings.pauseAudioOnPan)
+      if (settings.followResumeMode === 'pause') kernel.setFollowPaused(true)
+      kernel.suspendFollow()
+      suspended = true
+    }
+
+    /** 松手收尾：与 `Scrollbar.tsx` 拇指抬手逐字一致。 */
+    const restoreFollow = (): void => {
+      if (!suspended) return
+      suspended = false
+      const settings = useSettingsStore.getState().settings
+      const playing = useEditorStore.getState().playback.isPlaying
+      if (moved && settings.followResumeMode === 'snap' && playing) {
+        kernel.resumeFollow('snap', adapters.audio.getCurrentTimeMs())
+      } else {
+        kernel.clearFollowSuspension()
+      }
+    }
+
+    const release = (pointerId: number): void => {
+      if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId)
+    }
+
+    const resetPointers = (): void => {
+      pointers.clear()
+      pan = null
+      pinch = null
+      firstIsLyricBlock = false
+      firstInScrollbar = false
+    }
+
+    const handlePointerDown = (event: PointerEvent): void => {
+      if (event.pointerType !== 'touch') return
+      const target = event.target instanceof Element ? event.target : null
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+
+      if (pointers.size === 1) {
+        firstIsLyricBlock = target !== null && target.closest('[data-lyric-block]') !== null
+        firstInScrollbar = target !== null && target.closest('[data-timeline-scrollbar]') !== null
+        const inWaveform =
+          target !== null &&
+          target.closest('[data-waveform-layer]') !== null &&
+          target.closest('[data-wave-empty]') === null &&
+          target.closest('button') === null
+        if (inWaveform) {
+          pan = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            startScrollPx: scrollPx(),
+            active: false,
+          }
+          element.setPointerCapture(event.pointerId)
+        }
+        return
+      }
+
+      if (pointers.size !== 2 || firstIsLyricBlock || firstInScrollbar) return
+      // 第二根手指落下：单指平移候选升级为 pinch，先放弃平移（跟随保持挂起）
+      if (pan !== null) {
+        release(pan.pointerId)
+        pan = null
+      }
+      const ids = [...pointers.keys()] as [number, number]
+      const [idA, idB] = ids
+      const a = pointers.get(idA)
+      const b = pointers.get(idB)
+      if (a === undefined || b === undefined) return
+      pinch = { ids, lastDist: Math.hypot(a.x - b.x, a.y - b.y) }
+      beginGesture()
+      moved = true
+      element.setPointerCapture(idA)
+      element.setPointerCapture(idB)
+    }
+
+    const handlePointerMove = (event: PointerEvent): void => {
+      if (event.pointerType !== 'touch' || !pointers.has(event.pointerId)) return
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+
+      if (pinch !== null && (event.pointerId === pinch.ids[0] || event.pointerId === pinch.ids[1])) {
+        const a = pointers.get(pinch.ids[0])
+        const b = pointers.get(pinch.ids[1])
+        if (a === undefined || b === undefined) return
+        const distance = Math.hypot(a.x - b.x, a.y - b.y)
+        if (distance <= 0 || pinch.lastDist <= 0) return
+        // 单帧夹 [0.5, 2]：防丢帧 / 双指瞬时错位造成跳变
+        const factor = Math.min(2, Math.max(0.5, distance / pinch.lastDist))
+        pinch.lastDist = distance
+        const rect = element.getBoundingClientRect()
+        kernel.zoomAt((a.x + b.x) / 2 - rect.left, factor)
+        kernel.invalidate()
+        return
+      }
+
+      if (pan === null || pan.pointerId !== event.pointerId) return
+      const dx = event.clientX - pan.startX
+      const dy = event.clientY - pan.startY
+      if (!pan.active) {
+        if (Math.abs(dx) < DRAG_THRESHOLD_PX) return
+        // 轴锁：纵向为主则不平移（页面本身不可滚，直接放弃本次手势）
+        if (Math.abs(dy) > Math.abs(dx)) {
+          release(pan.pointerId)
+          pan = null
+          return
+        }
+        pan.active = true
+        beginGesture()
+        moved = true
+      }
+      kernel.panByPixels(pan.startScrollPx + dx - scrollPx())
+    }
+
+    const handlePointerEnd = (event: PointerEvent): void => {
+      if (event.pointerType !== 'touch' || !pointers.has(event.pointerId)) return
+      pointers.delete(event.pointerId)
+      release(event.pointerId)
+
+      if (pinch !== null && (event.pointerId === pinch.ids[0] || event.pointerId === pinch.ids[1])) {
+        pinch = null
+      } else if (pan !== null && pan.pointerId === event.pointerId) {
+        pan = null
+      }
+
+      if (pointers.size === 0) {
+        restoreFollow()
+        moved = false
+        resetPointers()
+      }
+    }
+
+    element.addEventListener('pointerdown', handlePointerDown, true)
+    element.addEventListener('pointermove', handlePointerMove, true)
+    element.addEventListener('pointerup', handlePointerEnd, true)
+    element.addEventListener('pointercancel', handlePointerEnd, true)
+    return () => {
+      element.removeEventListener('pointerdown', handlePointerDown, true)
+      element.removeEventListener('pointermove', handlePointerMove, true)
+      element.removeEventListener('pointerup', handlePointerEnd, true)
+      element.removeEventListener('pointercancel', handlePointerEnd, true)
+    }
+  }, [adapters, kernel])
+
   // 播放进度：音频时钟是唯一基准，这里只负责让内核重绘，播放中顺带推动视口
   useEffect(() => {
     return adapters.audio.onTick((timeMs) => {
@@ -149,7 +322,7 @@ export function TimelineStrip() {
       <div
         ref={setRootRef}
         data-timeline-strip
-        className="flex min-h-0 min-w-0 flex-[1.4] flex-col overflow-hidden rounded-lg border border-divider bg-panel/50"
+        className="flex min-h-0 min-w-0 flex-[1.4] touch-none flex-col overflow-hidden rounded-lg border border-divider bg-panel/50"
       >
         {/*
           图层容器：横向滚动由内核 + 自绘滚动条负责，因此这里**不能**出现

@@ -154,6 +154,7 @@ export function HorizontalScrollbar() {
   return (
     <div
       ref={trackRef}
+      data-timeline-scrollbar
       onPointerDown={handleTrackDown}
       className="relative w-full shrink-0 border-t border-divider bg-white/[0.06]"
       style={{ height: `${SCROLLBAR_SIZE_PX}px` }}
@@ -164,7 +165,7 @@ export function HorizontalScrollbar() {
         onPointerMove={handleThumbMove}
         onPointerUp={handleThumbUp}
         onPointerCancel={handleThumbUp}
-        className="absolute left-0 top-0 h-full rounded-full bg-neutral-600 hover:bg-neutral-500 active:bg-accent"
+        className="absolute left-0 top-0 h-full rounded-full bg-neutral-600 hover:bg-neutral-500 active:bg-accent max-md:before:absolute max-md:before:-inset-x-0 max-md:before:-inset-y-1 max-md:before:content-['']"
         style={{ width: '0px' }}
       />
     </div>
