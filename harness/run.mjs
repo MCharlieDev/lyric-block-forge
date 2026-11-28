@@ -6095,6 +6095,275 @@ async function testBU(cdp, checks) {
   }
 }
 
+/**
+ * BV · 移动端日志抽屉接入真实 LogPanel（375×667）。
+ *
+ * 覆盖：真实面板替换占位 / 单一滚动容器 / 表头固定 / 触屏尺寸 /
+ * 筛选弹层完整可见且遮罩只盖面板（不受抽屉 transform 捕获）/ 30vh 档列表不塌陷。
+ */
+async function testBV(cdp, checks) {
+  const NARROW = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true }
+  const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }
+
+  try {
+    await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
+    await sleep(250)
+
+    await ev(
+      cdp,
+      `(function(){
+        var btn = document.querySelector('[data-mobile-toolbar] button[title="日志"]');
+        if (btn === null) return false;
+        btn.click();
+        return true;
+      })()`,
+    )
+    await sleep(200)
+
+    const structure = await ev(
+      cdp,
+      `(function(){
+        var panel = document.querySelector('[data-sheet-panel]');
+        return {
+          panel: panel !== null,
+          sheetRoot: panel === null ? false : panel.querySelector('[data-log-variant="sheet"]') !== null,
+          header: panel === null ? false : panel.querySelector('[data-log-header]') !== null,
+          selectAll: panel === null ? false : panel.querySelector('[data-select-all]') !== null,
+          filterToggle: panel === null ? false : panel.querySelector('[data-log-filter-toggle]') !== null,
+          tabs: panel === null ? 0 : panel.querySelectorAll('nav button').length,
+          placeholder: (panel === null ? '' : panel.innerText).indexOf('日志面板内容（开发中）') >= 0,
+          backdrop: document.querySelector('[data-sheet-backdrop]') !== null
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.a 日志抽屉渲染真实面板：sheet 根 / 头部 / 全选 / 筛选 / 5 页签齐全，占位文案消失，无 data-sheet-backdrop',
+      structure.panel === true &&
+        structure.sheetRoot === true &&
+        structure.header === true &&
+        structure.selectAll === true &&
+        structure.filterToggle === true &&
+        structure.tabs === 5 &&
+        structure.placeholder === false &&
+        structure.backdrop === false,
+      J(structure),
+    )
+
+    const scroll = await ev(
+      cdp,
+      `(function(){
+        var body = document.querySelector('[data-sheet-body]');
+        var list = document.querySelector('[data-log-list]');
+        if (body === null || list === null) return null;
+        return {
+          bodyOverflowY: getComputedStyle(body).overflowY,
+          bodyScroll: body.scrollHeight,
+          bodyClient: body.clientHeight,
+          listOverflowY: getComputedStyle(list).overflowY,
+          listScroll: list.scrollHeight,
+          listClient: list.clientHeight
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.b 单一滚动容器：列表 overflow-y:auto 且内容溢出，抽屉内容区不自滚',
+      scroll !== null &&
+        scroll.listOverflowY === 'auto' &&
+        scroll.listScroll > scroll.listClient &&
+        scroll.bodyScroll <= scroll.bodyClient + 1,
+      J(scroll),
+    )
+
+    const headerFixed = await ev(
+      cdp,
+      `(function(){
+        var list = document.querySelector('[data-log-list]');
+        var header = document.querySelector('[data-log-header]');
+        var tabs = document.querySelector('[data-sheet-panel] nav');
+        if (list === null || header === null) return null;
+        var before = header.getBoundingClientRect().top;
+        list.scrollTop = 220;
+        var applied = list.scrollTop;
+        var after = header.getBoundingClientRect().top;
+        var tabTop = tabs === null ? null : tabs.getBoundingClientRect().top;
+        list.scrollTop = 0;
+        return { before: before, after: after, applied: applied, tabTop: tabTop };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.c 表头固定：列表滚动 220px 后 [data-log-header] 与页签的 top 不变（±1px）',
+      headerFixed !== null &&
+        headerFixed.applied > 100 &&
+        Math.abs(headerFixed.after - headerFixed.before) <= 1 &&
+        headerFixed.tabTop !== null &&
+        headerFixed.tabTop >= 0,
+      J(headerFixed),
+    )
+
+    const sizes = await ev(
+      cdp,
+      `(function(){
+        function box(sel) {
+          var el = document.querySelector(sel);
+          if (el === null) return null;
+          var b = el.getBoundingClientRect();
+          return { w: Math.round(b.width * 10) / 10, h: Math.round(b.height * 10) / 10, top: b.top };
+        }
+        var rowBox = document.querySelector('[data-log-list] input[type=checkbox]');
+        var rb = rowBox === null ? null : rowBox.getBoundingClientRect();
+        return {
+          rowCheckbox: rb === null ? null : { w: rb.width, h: rb.height },
+          selectAll: box('[data-select-all]'),
+          undo: box('[data-undo-last]'),
+          tab: box('[data-sheet-panel] nav button'),
+          filter: box('[data-log-filter-toggle]'),
+          header: box('[data-log-header]')
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.d 触屏尺寸：行/全选 checkbox ≥16，撤销 ≥30 高，页签 ≥30 高，筛选 ≥32 高',
+      sizes.rowCheckbox !== null &&
+        sizes.rowCheckbox.w >= 16 &&
+        sizes.rowCheckbox.h >= 16 &&
+        sizes.selectAll !== null &&
+        sizes.selectAll.w >= 16 &&
+        sizes.undo !== null &&
+        sizes.undo.h >= 30 &&
+        sizes.tab !== null &&
+        sizes.tab.h >= 30 &&
+        sizes.filter !== null &&
+        sizes.filter.h >= 32,
+      J(sizes),
+    )
+
+    await ev(
+      cdp,
+      `(function(){
+        var btn = document.querySelector('[data-log-filter-toggle]');
+        if (btn === null) return false;
+        btn.click();
+        return true;
+      })()`,
+    )
+    await sleep(200)
+    const popover = await ev(
+      cdp,
+      `(function(){
+        var pop = document.querySelector('[data-log-filter-popover]');
+        var panel = document.querySelector('[data-sheet-panel]');
+        var sheet = panel === null ? null : panel.querySelector('[data-log-variant="sheet"]');
+        if (pop === null || panel === null || sheet === null) return null;
+        var p = pop.getBoundingClientRect();
+        var pr = panel.getBoundingClientRect();
+        var sr = sheet.getBoundingClientRect();
+        var mask = sheet.querySelector('button[aria-label="关闭筛选"]');
+        var mr = mask === null ? null : mask.getBoundingClientRect();
+        var probe = document.elementFromPoint(20, Math.max(1, Math.round(pr.top) - 12));
+        return {
+          top: p.top,
+          bottom: p.bottom,
+          left: p.left,
+          right: p.right,
+          viewportH: window.innerHeight,
+          viewportW: window.innerWidth,
+          panelTop: pr.top,
+          panelWidth: pr.width,
+          sheetTop: sr.top,
+          sheetWidth: sr.width,
+          mask: mr === null
+            ? null
+            : {
+                top: mr.top,
+                bottom: mr.bottom,
+                width: mr.width,
+                position: getComputedStyle(mask).position
+              },
+          probeIsMask: mask !== null && probe === mask
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.e 筛选弹层完整落在视口内；遮罩为 absolute 且只盖日志面板内容区（面板上方探针不命中遮罩）',
+      popover !== null &&
+        popover.top >= 0 &&
+        popover.left >= 0 &&
+        popover.bottom <= popover.viewportH &&
+        popover.right <= popover.viewportW &&
+        popover.mask !== null &&
+        popover.mask.position === 'absolute' &&
+        Math.abs(popover.mask.top - popover.sheetTop) <= 2 &&
+        popover.mask.width <= popover.sheetWidth + 2 &&
+        popover.probeIsMask === false,
+      J(popover),
+    )
+
+    // 关弹层 → 拖到 30vh 档，验证列表不塌陷、头部仍可见
+    await ev(
+      cdp,
+      `(function(){
+        var mask = document.querySelector('[data-sheet-panel] button[aria-label="关闭筛选"]');
+        if (mask !== null) mask.click();
+        return true;
+      })()`,
+    )
+    await sleep(150)
+    const snapped = await dragSheetDown(cdp, 300)
+    const low = await ev(
+      cdp,
+      `(function(){
+        var panel = document.querySelector('[data-sheet-panel]');
+        var list = document.querySelector('[data-log-list]');
+        var header = document.querySelector('[data-log-header]');
+        if (panel === null || list === null || header === null) return null;
+        var pr = panel.getBoundingClientRect();
+        var hr = header.getBoundingClientRect();
+        var lr = list.getBoundingClientRect();
+        var listVisible = Math.max(0, Math.min(lr.bottom, window.innerHeight) - Math.max(lr.top, 0));
+        return {
+          panelTop: pr.top,
+          panelBottom: pr.bottom,
+          listH: list.clientHeight,
+          listTop: lr.top,
+          listBottom: lr.bottom,
+          listVisible: listVisible,
+          headerTop: hr.top,
+          headerVisible: hr.top >= 0 && hr.bottom <= window.innerHeight
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.f 拖到 30vh 档：列表屏内可见高度仍 >40px，日志头部仍完整可见',
+      snapped.dragged === true &&
+        low !== null &&
+        low.panelTop > 400 &&
+        low.listVisible > 40 &&
+        low.headerVisible === true,
+      J({ snapped, low }),
+    )
+
+    // 收尾：收起抽屉，避免影响后续组
+    await ev(
+      cdp,
+      `(function(){
+        var btn = document.querySelector('[data-sheet-collapse]');
+        if (btn !== null) btn.click();
+        return true;
+      })()`,
+    )
+    await sleep(150)
+  } finally {
+    await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
+    await sleep(100)
+  }
+}
+
 const TESTS = [
   ['A', '多选拖动 → 一条 selection-offset 整组等量位移', testA],
   ['B', '拖动中零 store 写入', testB],
@@ -6170,6 +6439,7 @@ const TESTS = [
   ['BS', '移动端底部抽屉：无遮罩 / 拖拽吸附 / 拖到底关闭', testBS],
   ['BT', '移动端操作面板：按钮集合 / 速率档位 / 拖到底关闭', testBT],
   ['BU', '移动端高度分割线：初始 58% / 拖拽跟手 / 双向 20% 夹紧 / 桌面不渲染', testBU],
+  ['BV', '移动端日志抽屉：真实面板 / 单滚动容器 / 表头固定 / 触屏尺寸 / 筛选弹层与遮罩 / 30vh 不塌陷', testBV],
 ]
 
 async function main() {

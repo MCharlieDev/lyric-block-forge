@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { BottomSheet } from '../components/BottomSheet'
+import { LogPanel } from '../components/LogPanel'
 import { OperationPanel } from '../components/OperationPanel'
 
 /**
@@ -71,8 +72,9 @@ export function MobileToolbar() {
         </button>
       </nav>
 
-      <BottomSheet open={isLogOpen} onClose={() => setIsLogOpen(false)}>
-        <div className="text-neutral-300">日志面板内容（开发中）</div>
+      {/* 日志：填满抽屉并由列表自行滚动；打开即全展开，保证筛选弹层完整可见 */}
+      <BottomSheet open={isLogOpen} onClose={() => setIsLogOpen(false)} fill defaultStop="full">
+        <LogPanel variant="sheet" />
       </BottomSheet>
 
       <BottomSheet open={isOpOpen} onClose={() => setIsOpOpen(false)}>

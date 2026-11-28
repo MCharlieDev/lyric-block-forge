@@ -28,7 +28,18 @@ import { PanelFrame } from './PanelFrame'
  * "报错 / 忽略"页签等待校验层接入。
  */
 
-export function LogPanel() {
+/** 日志面板属性。 */
+interface LogPanelProps {
+  /**
+   * 渲染形态：
+   * - `desktop`（默认）：包 `PanelFrame` 卡片外壳，供右侧栏使用；
+   * - `sheet`：去掉卡片外壳，根节点自行撑满（`flex min-h-0 flex-1 flex-col`），
+   *   供移动端底部抽屉使用——列表因此拿到定高，成为唯一滚动容器。
+   */
+  variant?: 'desktop' | 'sheet'
+}
+
+export function LogPanel({ variant = 'desktop' }: LogPanelProps) {
   const log = useEditorStore((state) => state.log)
   const logView = useEditorStore((state) => state.logView)
   const selectedEntryIds = useEditorStore((state) => state.selection.entryIds)
@@ -48,6 +59,7 @@ export function LogPanel() {
   const listRef = useRef<HTMLDivElement>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const isArchivedTab = logView.tab === 'archived'
+  const isSheet = variant === 'sheet'
 
   // 圆点只反映「当前页签真正生效」的筛选：状态与已撤销显示仅「总」页签有意义
   const isFilterActive =
@@ -84,21 +96,16 @@ export function LogPanel() {
     if (node instanceof HTMLElement) node.scrollIntoView({ block: 'nearest' })
   }, [logView.focusEntryId])
 
-  return (
-    <PanelFrame
-      title="工作日志"
-      hint="随文档保存"
-      className="flex-1"
-    >
-      <div className="flex h-full flex-col">
-        {/* 页签 */}
+  const body = (
+    <>
+      {/* 页签 */}
         <nav className="flex shrink-0 gap-px border-b border-divider px-2 pt-2">
           {LOG_TABS.map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setLogTab(tab.id)}
-              className={`rounded-t px-2.5 py-1 text-[11px] ${
+              className={`rounded-t px-2.5 py-1 text-[11px] max-md:py-2 max-md:text-xs ${
                 logView.tab === tab.id
                   ? 'bg-canvas text-neutral-100'
                   : 'text-neutral-500 hover:text-neutral-300'
@@ -114,7 +121,7 @@ export function LogPanel() {
           data-log-header
           className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-1.5"
         >
-          <label className="flex items-center gap-1.5 text-[11px] text-neutral-400">
+          <label className="flex items-center gap-1.5 text-[11px] text-neutral-400 max-md:min-h-8 max-md:gap-2 max-md:text-xs">
             <input
               ref={selectAllRef}
               type="checkbox"
@@ -125,7 +132,7 @@ export function LogPanel() {
                 if (event.target.checked) selectEntries(selectableIds)
                 else clearEntrySelection()
               }}
-              className="h-3 w-3 accent-accent"
+              className="h-3 w-3 max-md:h-4 max-md:w-4 accent-accent"
             />
             全选
           </label>
@@ -136,7 +143,7 @@ export function LogPanel() {
                 data-undo-last
                 title="撤销最后一步 (Ctrl+Z)"
                 onClick={handleUndoLast}
-                className="rounded border border-divider px-2 py-0.5 text-[11px] text-neutral-300 hover:border-accent/60 hover:text-accent"
+                className="rounded border border-divider px-2 py-0.5 text-[11px] text-neutral-300 hover:border-accent/60 hover:text-accent max-md:min-h-[30px] max-md:px-3 max-md:py-1 max-md:text-xs"
               >
                 撤销
               </button>
@@ -150,7 +157,7 @@ export function LogPanel() {
                     type="button"
                     data-restore-selected
                     onClick={restoreSelectedEntries}
-                    className="rounded border border-divider px-2 py-0.5 text-[11px] text-neutral-300 hover:border-accent/60 hover:text-accent"
+                    className="rounded border border-divider px-2 py-0.5 text-[11px] text-neutral-300 hover:border-accent/60 hover:text-accent max-md:min-h-[30px] max-md:px-3 max-md:py-1 max-md:text-xs"
                   >
                     恢复所选
                   </button>
@@ -159,7 +166,7 @@ export function LogPanel() {
                     type="button"
                     data-undo-selected
                     onClick={undoSelectedEntries}
-                    className="rounded border border-divider px-2 py-0.5 text-[11px] text-neutral-300 hover:border-accent/60 hover:text-accent"
+                    className="rounded border border-divider px-2 py-0.5 text-[11px] text-neutral-300 hover:border-accent/60 hover:text-accent max-md:min-h-[30px] max-md:px-3 max-md:py-1 max-md:text-xs"
                   >
                     撤销所选
                   </button>
@@ -168,7 +175,7 @@ export function LogPanel() {
                   type="button"
                   data-clear-selection
                   onClick={clearEntrySelection}
-                  className="text-[11px] text-neutral-600 hover:text-neutral-400"
+                  className="text-[11px] text-neutral-600 hover:text-neutral-400 max-md:px-2 max-md:py-1.5 max-md:text-xs"
                 >
                   清空
                 </button>
@@ -197,12 +204,14 @@ export function LogPanel() {
               </button>
               {filterOpen ? (
                 <>
-                  <button
-                    type="button"
-                    aria-label="关闭筛选"
-                    onClick={() => setFilterOpen(false)}
-                    className="fixed inset-0 z-10 cursor-default bg-black/40 md:bg-transparent"
-                  />
+                  {isSheet ? null : (
+                    <button
+                      type="button"
+                      aria-label="关闭筛选"
+                      onClick={() => setFilterOpen(false)}
+                      className="fixed inset-0 z-10 cursor-default bg-black/40 md:bg-transparent"
+                    />
+                  )}
                   <LogFilterPopover onClose={() => setFilterOpen(false)} />
                 </>
               ) : null}
@@ -211,7 +220,11 @@ export function LogPanel() {
         </div>
 
         {/* 列表 */}
-        <div ref={listRef} className="min-h-0 flex-1 overflow-auto">
+        <div
+          ref={listRef}
+          data-log-list
+          className="min-h-0 flex-1 overflow-auto max-md:pb-[calc(env(safe-area-inset-bottom)+8px)]"
+        >
           {entries.length === 0 ? (
             <p className="px-3 py-6 text-center text-[11px] text-neutral-600">
               {LOG_TAB_EMPTY_HINT[logView.tab]}
@@ -235,6 +248,31 @@ export function LogPanel() {
             </ul>
           )}
         </div>
+    </>
+  )
+
+  if (isSheet) {
+    return (
+      <div data-log-variant="sheet" className="relative flex min-h-0 flex-1 flex-col">
+        {body}
+        {/* 抽屉内遮罩：挂在本节点（relative）上，只盖面板内容区；
+            不能用 fixed——会被 BottomSheet 根节点的 transform 捕获 */}
+        {filterOpen ? (
+          <button
+            type="button"
+            aria-label="关闭筛选"
+            onClick={() => setFilterOpen(false)}
+            className="absolute inset-0 z-10 cursor-default bg-black/40"
+          />
+        ) : null}
+      </div>
+    )
+  }
+
+  return (
+    <PanelFrame title="工作日志" hint="随文档保存" className="flex-1">
+      <div data-log-variant="desktop" className="flex h-full flex-col">
+        {body}
       </div>
     </PanelFrame>
   )
@@ -289,7 +327,7 @@ function LogEntryRow({
         <button
           type="button"
           onClick={onOpenArchived}
-          className="flex w-full items-center gap-2 py-0.5 pl-3 pr-2 text-left text-[10px] text-neutral-600 hover:text-neutral-400"
+          className="flex w-full items-center gap-2 py-0.5 pl-3 pr-2 text-left text-[10px] text-neutral-600 hover:text-neutral-400 max-md:min-h-7 max-md:py-1.5 max-md:text-[11px]"
         >
           <span className="font-mono">{formatLogTime(entry.createdAt)}</span>
           <span>{OPERATION_KIND_LABEL[entry.kind]}</span>
@@ -314,26 +352,26 @@ function LogEntryRow({
           type="checkbox"
           checked={selected}
           onChange={onToggleSelect}
-          className="mt-1 h-3 w-3 shrink-0 accent-accent"
+          className="h-3 w-3 max-md:h-4 max-md:w-4 mt-1 shrink-0 accent-accent"
         />
         <button type="button" onClick={onToggleExpand} className="min-w-0 flex-1 text-left">
           <div className="flex items-center gap-1.5">
-            <span className="rounded bg-white/5 px-1 py-px text-[10px] text-neutral-400">
+            <span className="rounded bg-white/5 px-1 py-px text-[10px] text-neutral-400 max-md:text-[11px]">
               {OPERATION_KIND_LABEL[entry.kind]}
             </span>
             {entry.isMajor ? (
-              <span className="rounded bg-amber-500/15 px-1 py-px text-[10px] text-amber-400">重大</span>
+              <span className="rounded bg-amber-500/15 px-1 py-px text-[10px] text-amber-400 max-md:text-[11px]">重大</span>
             ) : null}
-            {offset ? <span className="font-mono text-[10px] text-neutral-500">{offset}</span> : null}
+            {offset ? <span className="font-mono text-[10px] text-neutral-500 max-md:text-[11px]">{offset}</span> : null}
             {undone ? (
-              <span className="rounded bg-white/5 px-1 py-px text-[10px] text-neutral-500">
+              <span className="rounded bg-white/5 px-1 py-px text-[10px] text-neutral-500 max-md:text-[11px]">
                 {OPERATION_STATUS_LABEL.undone}
               </span>
             ) : null}
-            <span className="ml-auto text-[10px] text-neutral-700">{expanded ? '收起' : '详情'}</span>
+            <span className="ml-auto text-[10px] text-neutral-700 max-md:text-[11px]">{expanded ? '收起' : '详情'}</span>
           </div>
-          <p className="mt-0.5 truncate text-[11px] text-neutral-300">{entry.description}</p>
-          <p className="text-[10px] text-neutral-600">
+          <p className="mt-0.5 truncate text-[11px] text-neutral-300 max-md:text-xs">{entry.description}</p>
+          <p className="text-[10px] text-neutral-600 max-md:text-[11px]">
             {formatLogTime(entry.createdAt)}
             {entry.scope.lineIds.length > 0 ? ` · 影响 ${entry.scope.lineIds.length} 行` : ''}
             {entry.scope.wordRefs.length > 0 ? ` · 影响 ${entry.scope.wordRefs.length} 字` : ''}

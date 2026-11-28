@@ -19,6 +19,17 @@ interface BottomSheetProps {
   open: boolean
   /** 请求关闭（点「收起」/ 下滑超阈值） */
   onClose: () => void
+  /**
+   * 内容区改为撑满且不滚（`flex min-h-0 flex-1 flex-col`，无内边距），
+   * 由内容自己成为滚动容器。用于整块面板（如日志面板）。
+   * 默认 `false`：保留原有 `p-4 pb-16` + `overflow-y-auto`。
+   */
+  fill?: boolean
+  /**
+   * 打开时默认吸附档：`'mid'` = 时间轴卡片底边（原有行为），
+   * `'full'` = 全展开（位移 0）。只影响开档，不动档位算法。
+   */
+  defaultStop?: 'mid' | 'full'
   /** 抽屉内容 */
   children: ReactNode
 }
@@ -91,7 +102,13 @@ function measureSheet(
  * - **打开时默认档**：吸附到「时间轴卡片底边」档（面板顶贴卡片底边），读不到卡片回退 45% 屏高；
  * - **收起按钮**：把手右侧的「收起 ▾」是把手**兄弟节点**，不会冒泡进拖拽逻辑。
  */
-export function BottomSheet({ open, onClose, children }: BottomSheetProps) {
+export function BottomSheet({
+  open,
+  onClose,
+  fill = false,
+  defaultStop = 'mid',
+  children,
+}: BottomSheetProps) {
   /** 当前向下位移（像素）；吸附后停在档位上，未拖动时为 0 */
   const [dragY, setDragY] = useState(0)
   /** 拖动中：关掉 transition 让面板严格跟手 */
@@ -110,8 +127,9 @@ export function BottomSheet({ open, onClose, children }: BottomSheetProps) {
     setDragY(value)
   }
 
-  // 每次重新打开都重新测量档位（视口 / 布局可能已变化），并默认吸附到
-  // 「时间轴卡片底边」那一档；读不到卡片时用 measureSheet 已算好的 45% 屏高回退档。
+  // 每次重新打开都重新测量档位（视口 / 布局可能已变化），并按 `defaultStop`
+  // 吸附到「全展开」或「时间轴卡片底边」那一档；读不到卡片时用 measureSheet
+  // 已算好的 45% 屏高回退档。
   // 用 layout effect：面板以 0 位移挂载后立即改到默认档，避免先闪一下全展开。
   useLayoutEffect(() => {
     if (!open) return
@@ -119,9 +137,9 @@ export function BottomSheet({ open, onClose, children }: BottomSheetProps) {
     if (measured !== null) {
       geometryRef.current = measured.geometry
       stopsRef.current = measured.stops
-      applyDrag(measured.midOffset)
+      applyDrag(defaultStop === 'full' ? 0 : measured.midOffset)
     }
-  }, [open])
+  }, [open, defaultStop])
 
   if (!open) return null
 
@@ -196,7 +214,12 @@ export function BottomSheet({ open, onClose, children }: BottomSheetProps) {
           收起 ▾
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto p-4 pb-16">{children}</div>
+      <div
+        data-sheet-body
+        className={fill ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto p-4 pb-16'}
+      >
+        {children}
+      </div>
     </div>,
     document.body,
   )
