@@ -24,7 +24,7 @@ export function MobileToolbar() {
     <>
       <nav
         data-mobile-toolbar
-        className="flex h-12 shrink-0 items-center border-t border-divider bg-panel"
+        className="relative z-[60] flex h-12 shrink-0 items-center border-t border-divider bg-panel"
       >
         <button
           type="button"

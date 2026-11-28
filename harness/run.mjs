@@ -5622,8 +5622,10 @@ async function testBR(cdp, checks) {
 /**
  * BS：移动端底部抽屉（`BottomSheet` 多档吸附 + 去遮罩）。
  *
- * 三条断言：打开后无遮罩且出现「收起」按钮；从全展开拖到底部松手即关闭；
- * 未到关闭阈值时松手吸附到三档之一（用面板 `rect.top` 与页面内现算档位比对）。
+ * 三条断言：打开后无遮罩且出现「收起」按钮；向下拖到底部松手即关闭；
+ * 先拖回全展开再拖 300px，未到关闭阈值时松手吸附到三档之一
+ * （用面板 `rect.top` 与页面内现算档位比对）。
+ * 面板打开时默认吸附「时间轴卡片底边」档，故吸附断言前先补偿回 0 档。
  * 拖拽必须走 CDP 真实鼠标事件（见 `dragSheetDown`），合成事件无法驱动 `setPointerCapture`。
  */
 async function testBS(cdp, checks) {
@@ -5697,6 +5699,18 @@ async function testBS(cdp, checks) {
       })()`,
     )
     await sleep(150)
+    // 现在打开默认吸附在「时间轴卡片底边」档（不再是全展开），先拖回 0 档，
+    // 让「拖 300px 未到关闭阈值」仍从全展开起算（首轮的面板默认档契约已变）。
+    const openedOffset = await ev(
+      cdp,
+      `(function(){
+        var panel = document.querySelector('[data-sheet-panel]');
+        if (panel === null) return 0;
+        var rect = panel.getBoundingClientRect();
+        return Math.round(Math.max(0, rect.top - (window.innerHeight - rect.height)));
+      })()`,
+    )
+    if (openedOffset > 0) await dragSheetDown(cdp, -openedOffset)
     const snappedDrag = await dragSheetDown(cdp, 300)
     const snapped = await ev(
       cdp,
@@ -5755,10 +5769,10 @@ async function testBS(cdp, checks) {
 }
 
 /**
- * 移动端操作面板：按钮集合 / 速率档位切换 / 拖到底关闭。
+ * 移动端操作面板：按钮集合 / 速率档位切换 / 音量互斥展开 / 工具栏置顶 / 拖到底关闭。
  *
- * 只断结构与文案：播放、打轴的真实副作用由其它组覆盖；
- * 长按连发本轮未实现，故不做断言。
+ * 只断结构与文案（含展开层几何）：播放、打轴的真实副作用由其它组覆盖；
+ * 缩放入口已随面板改版删除，旧 zoom-in / zoom-out 断言作废（正当红字）。
  */
 async function testBT(cdp, checks) {
   const NARROW = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true }
@@ -5788,6 +5802,7 @@ async function testBT(cdp, checks) {
         var panel = document.querySelector('[data-operation-panel]');
         if (panel === null) return { panel: false };
         var has = function(action){ return panel.querySelector('[data-op-action="' + action + '"]') !== null; };
+        var grid = panel.querySelector('[data-op-main-grid]');
         return {
           panel: true,
           actions: panel.querySelectorAll('[data-op-action]').length,
@@ -5797,27 +5812,29 @@ async function testBT(cdp, checks) {
           down: has('down'),
           play: has('play'),
           stamp: has('stamp'),
-          zoomIn: has('zoom-in'),
-          zoomOut: has('zoom-out'),
-          volume: panel.querySelector('[data-op-volume]') !== null
+          rate: has('rate'),
+          volumeBtn: has('volume'),
+          seek: panel.querySelector('[data-op-seek]') !== null,
+          mainGrid: grid !== null && grid.children.length === 3
         };
       })()`,
     )
     assert(
       checks,
-      'BT.a 点「操作」打开面板：4 方向键 / 播放 / 打轴 / 缩放 / 音量齐全',
+      'BT.a 点「操作」打开面板：4 方向键 / 播放 / 打轴 / 速率 / 音量圆钮 / 进度条 / 三列主区齐全（缩放已删除，旧 zoom 断言作废）',
       opened.clicked === true &&
         parts.panel === true &&
-        parts.actions === 9 &&
+        parts.actions === 8 &&
         parts.left === true &&
         parts.right === true &&
         parts.up === true &&
         parts.down === true &&
         parts.play === true &&
         parts.stamp === true &&
-        parts.zoomIn === true &&
-        parts.zoomOut === true &&
-        parts.volume === true,
+        parts.rate === true &&
+        parts.volumeBtn === true &&
+        parts.seek === true &&
+        parts.mainGrid === true,
       J({ opened, parts }),
     )
 
@@ -5861,6 +5878,73 @@ async function testBT(cdp, checks) {
     )
     // 还原默认速率，避免污染后续用例
     await ev(cdp, '__lrc.store.getState().setRate(1)')
+
+    // 音量展开层：竖式滑条存在且够高；再点速率钮时两个展开层互斥
+    const volumeOpen = await clickIn('[data-op-action="volume"]')
+    await sleep(150)
+    const volumePopover = await ev(
+      cdp,
+      `(function(){
+        var pop = document.querySelector('[data-op-popover="volume"]');
+        var slider = pop === null ? null : pop.querySelector('[data-op-volume]');
+        var rect = slider === null ? null : slider.getBoundingClientRect();
+        return {
+          popover: pop !== null,
+          slider: slider !== null,
+          height: rect === null ? 0 : Math.round(rect.height),
+          ratePopover: document.querySelector('[data-op-popover="rate"]') !== null
+        };
+      })()`,
+    )
+    const switchToRate = await clickIn('[data-op-action="rate"]')
+    await sleep(150)
+    const switched = await ev(
+      cdp,
+      `(function(){
+        return {
+          volume: document.querySelector('[data-op-popover="volume"]') !== null,
+          rate: document.querySelector('[data-op-popover="rate"]') !== null
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BT.e 音量圆钮展开竖式滑条（高 ≥100px）；再点速率钮后两个展开层互斥',
+      volumeOpen.clicked === true &&
+        volumePopover.popover === true &&
+        volumePopover.slider === true &&
+        volumePopover.height >= 100 &&
+        volumePopover.ratePopover === false &&
+        switchToRate.clicked === true &&
+        switched.volume === false &&
+        switched.rate === true,
+      J({ volumeOpen, volumePopover, switchToRate, switched }),
+    )
+    // 收起展开层，避免遮挡后续的工具栏命中测试
+    await clickIn('[data-op-action="rate"]')
+    await sleep(120)
+
+    // 抽屉打开时，底部工具栏必须仍可点（z-60 压在抽屉 z-50 之上）
+    const toolbarHit = await ev(
+      cdp,
+      `(function(){
+        var bar = document.querySelector('[data-mobile-toolbar]');
+        if (bar === null) return { bar: false };
+        var rect = bar.getBoundingClientRect();
+        var hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return {
+          bar: true,
+          visible: rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= window.innerHeight,
+          onTop: hit !== null && bar.contains(hit)
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BT.d 抽屉打开时底部工具栏仍可见，且命中测试落在工具栏内部（未被抽屉压住）',
+      toolbarHit.bar === true && toolbarHit.visible === true && toolbarHit.onTop === true,
+      J({ toolbarHit }),
+    )
 
     const closed = await dragSheetDown(cdp, 500)
     const gone = await ev(

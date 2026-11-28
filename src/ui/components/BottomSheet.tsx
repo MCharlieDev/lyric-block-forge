@@ -1,5 +1,5 @@
 import {
-  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -34,19 +34,25 @@ interface SheetGeometry {
  *
  * 档位固定为三个、**不做间距合并**：
  * 1. `0` —— 80vh 全展开；
- * 2. `cardBottom - baseTop` —— 时间轴卡片底边（露出波形 + 歌词拖动轨），读不到时回退 45% 屏高；
+ * 2. `midOffset` —— 时间轴卡片底边（露出波形 + 歌词拖动轨），读不到时回退 45% 屏高；
  * 3. `viewportH * 0.7 - baseTop` —— 面板高度固定 30vh。
  *
  * 排序后顺序可能随实际布局变化（卡片底边靠下时第 2 档会排到第 3 档之后），这是允许的。
+ * `midOffset`（卡片底边档）单独返回，供「打开时默认吸附」使用——排序后无法按位置取回。
  */
-function buildStops(geometry: SheetGeometry, viewportH: number, cardBottom: number | null): number[] {
-  const midOffset =
-    cardBottom === null ? viewportH * FALLBACK_MID_TOP_RATIO - geometry.baseTop : cardBottom - geometry.baseTop
-  return [
+function buildStops(
+  geometry: SheetGeometry,
+  viewportH: number,
+  cardBottom: number | null,
+): { stops: number[]; midOffset: number } {
+  const midOffset = Math.max(
     0,
-    Math.max(0, midOffset),
-    Math.max(0, viewportH * LOW_TOP_RATIO - geometry.baseTop),
-  ].sort((a, b) => a - b)
+    cardBottom === null
+      ? viewportH * FALLBACK_MID_TOP_RATIO - geometry.baseTop
+      : cardBottom - geometry.baseTop,
+  )
+  const lowOffset = Math.max(0, viewportH * LOW_TOP_RATIO - geometry.baseTop)
+  return { stops: [0, midOffset, lowOffset].sort((a, b) => a - b), midOffset }
 }
 
 /** 纯函数：吸附到距离当前位移最近的档位。 */
@@ -64,13 +70,14 @@ function nearestStop(stops: number[], offsetY: number): number {
 function measureSheet(
   panel: HTMLDivElement | null,
   dragY: number,
-): { geometry: SheetGeometry; stops: number[] } | null {
+): { geometry: SheetGeometry; stops: number[]; midOffset: number } | null {
   if (panel === null) return null
   const rect = panel.getBoundingClientRect()
   const geometry: SheetGeometry = { baseTop: rect.top - dragY, height: rect.height }
   const card = document.querySelector('[data-timeline-strip]')
   const cardBottom = card === null ? null : card.getBoundingClientRect().bottom
-  return { geometry, stops: buildStops(geometry, window.innerHeight, cardBottom) }
+  const { stops, midOffset } = buildStops(geometry, window.innerHeight, cardBottom)
+  return { geometry, stops, midOffset }
 }
 
 /**
@@ -81,6 +88,7 @@ function measureSheet(
  *   用户可以直接操作背后的时间轴与波形（这正是本轮去遮罩的目的）；
  * - **手势**：只在顶部把手上响应指针拖拽，向下跟手（`transition: none`）；
  *   松手后吸附到三个档位之一，可见高度不足 10vh 则直接关闭；
+ * - **打开时默认档**：吸附到「时间轴卡片底边」档（面板顶贴卡片底边），读不到卡片回退 45% 屏高；
  * - **收起按钮**：把手右侧的「收起 ▾」是把手**兄弟节点**，不会冒泡进拖拽逻辑。
  */
 export function BottomSheet({ open, onClose, children }: BottomSheetProps) {
@@ -102,15 +110,17 @@ export function BottomSheet({ open, onClose, children }: BottomSheetProps) {
     setDragY(value)
   }
 
-  // 每次重新打开都从「完全展开」起步，并重新测量档位（视口 / 布局可能已变化）
-  useEffect(() => {
+  // 每次重新打开都重新测量档位（视口 / 布局可能已变化），并默认吸附到
+  // 「时间轴卡片底边」那一档；读不到卡片时用 measureSheet 已算好的 45% 屏高回退档。
+  // 用 layout effect：面板以 0 位移挂载后立即改到默认档，避免先闪一下全展开。
+  useLayoutEffect(() => {
     if (!open) return
     const measured = measureSheet(panelRef.current, dragYRef.current)
     if (measured !== null) {
       geometryRef.current = measured.geometry
       stopsRef.current = measured.stops
+      applyDrag(measured.midOffset)
     }
-    applyDrag(0)
   }, [open])
 
   if (!open) return null
@@ -186,7 +196,7 @@ export function BottomSheet({ open, onClose, children }: BottomSheetProps) {
           收起 ▾
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto p-4">{children}</div>
+      <div className="flex-1 overflow-y-auto p-4 pb-16">{children}</div>
     </div>,
     document.body,
   )
