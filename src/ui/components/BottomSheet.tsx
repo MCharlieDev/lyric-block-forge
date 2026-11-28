@@ -22,7 +22,7 @@ interface BottomSheetProps {
   /**
    * 内容区改为撑满且不滚（`flex min-h-0 flex-1 flex-col`，无内边距），
    * 由内容自己成为滚动容器。用于整块面板（如日志面板）。
-   * 默认 `false`：保留原有 `p-4 pb-16` + `overflow-y-auto`。
+   * 默认 `false`：保留原有 `p-4` + `overflow-y-auto`。
    */
   fill?: boolean
   /**
@@ -75,19 +75,34 @@ function nearestStop(stops: number[], offsetY: number): number {
 }
 
 /**
+ * 底部工具栏顶边到视口底的距离；抽屉底边贴工具栏顶边，两者不再重叠。
+ * 读不到工具栏（桌面端 / 未渲染）时返回 0，退化为贴屏幕底。
+ */
+function toolbarInset(): number {
+  const bar = document.querySelector('[data-mobile-toolbar]')
+  if (bar === null) return 0
+  return Math.max(0, window.innerHeight - bar.getBoundingClientRect().top)
+}
+
+/**
  * 实测面板几何 + 时间轴卡片底边，返回新的几何与档位。
- * 面板的 `transform: translateY(dragY)` 会影响 `rect.top`，故需减掉当前位移还原基准顶。
+ *
+ * 面板是 `fixed` + `bottom: inset` + `h-[80vh]`，位移 0 时的基准顶可直接由
+ * 「可用屏高 − 面板高」推出。刻意不用 `rect.top` 测量：`inset` 是 state，
+ * 测量发生时 DOM 可能还停在旧值上（layout effect 内 setState 尚未重渲染）。
+ * 屏幕高度基准同样扣掉 `inset`，档位才会落在工具栏上方的可用区域内。
  */
 function measureSheet(
   panel: HTMLDivElement | null,
-  dragY: number,
+  inset: number,
 ): { geometry: SheetGeometry; stops: number[]; midOffset: number } | null {
   if (panel === null) return null
-  const rect = panel.getBoundingClientRect()
-  const geometry: SheetGeometry = { baseTop: rect.top - dragY, height: rect.height }
+  const height = panel.getBoundingClientRect().height
+  const availableH = window.innerHeight - inset
+  const geometry: SheetGeometry = { baseTop: availableH - height, height }
   const card = document.querySelector('[data-timeline-strip]')
   const cardBottom = card === null ? null : card.getBoundingClientRect().bottom
-  const { stops, midOffset } = buildStops(geometry, window.innerHeight, cardBottom)
+  const { stops, midOffset } = buildStops(geometry, availableH, cardBottom)
   return { geometry, stops, midOffset }
 }
 
@@ -111,6 +126,8 @@ export function BottomSheet({
 }: BottomSheetProps) {
   /** 当前向下位移（像素）；吸附后停在档位上，未拖动时为 0 */
   const [dragY, setDragY] = useState(0)
+  /** 抽屉底边让出的高度（= 底部工具栏高度）；由工具栏实测，取不到为 0 */
+  const [bottomInset, setBottomInset] = useState(0)
   /** 拖动中：关掉 transition 让面板严格跟手 */
   const [dragging, setDragging] = useState(false)
   const startYRef = useRef(0)
@@ -133,7 +150,9 @@ export function BottomSheet({
   // 用 layout effect：面板以 0 位移挂载后立即改到默认档，避免先闪一下全展开。
   useLayoutEffect(() => {
     if (!open) return
-    const measured = measureSheet(panelRef.current, dragYRef.current)
+    const inset = toolbarInset()
+    setBottomInset(inset)
+    const measured = measureSheet(panelRef.current, inset)
     if (measured !== null) {
       geometryRef.current = measured.geometry
       stopsRef.current = measured.stops
@@ -146,8 +165,11 @@ export function BottomSheet({
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     startYRef.current = event.clientY
     startOffsetRef.current = dragYRef.current
-    // 每次按下重测：时间轴卡片底边会随分析轨 / 歌词块高度变化
-    const measured = measureSheet(panelRef.current, dragYRef.current)
+    // 每次按下重测：时间轴卡片底边会随分析轨 / 歌词块高度变化；
+    // 同时重算工具栏让位（旋转 / 工具栏高度变化）
+    const inset = toolbarInset()
+    setBottomInset(inset)
+    const measured = measureSheet(panelRef.current, inset)
     if (measured !== null) {
       geometryRef.current = measured.geometry
       stopsRef.current = measured.stops
@@ -187,8 +209,9 @@ export function BottomSheet({
       data-sheet-panel
       role="dialog"
       aria-modal="true"
-      className="fixed inset-x-0 bottom-0 z-50 flex h-[80vh] flex-col rounded-t-2xl bg-panel"
+      className="fixed inset-x-0 z-50 flex h-[80vh] flex-col rounded-t-2xl bg-panel"
       style={{
+        bottom: bottomInset,
         transform: `translateY(${dragY}px)`,
         transition: dragging ? 'none' : 'transform 200ms ease-out',
       }}
@@ -216,7 +239,7 @@ export function BottomSheet({
       </div>
       <div
         data-sheet-body
-        className={fill ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto p-4 pb-16'}
+        className={fill ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto p-4'}
       >
         {children}
       </div>

@@ -5737,8 +5737,11 @@ async function testBS(cdp, checks) {
       `(function(){
         var panel = document.querySelector('[data-sheet-panel]');
         if (panel === null) return 0;
+        var bar = document.querySelector('[data-mobile-toolbar]');
+        // 抽屉底边已让出工具栏：可用屏高 = innerHeight - inset
+        var inset = bar === null ? 0 : Math.max(0, window.innerHeight - bar.getBoundingClientRect().top);
         var rect = panel.getBoundingClientRect();
-        return Math.round(Math.max(0, rect.top - (window.innerHeight - rect.height)));
+        return Math.round(Math.max(0, rect.top - (window.innerHeight - inset - rect.height)));
       })()`,
     )
     if (openedOffset > 0) await dragSheetDown(cdp, -openedOffset)
@@ -5749,16 +5752,19 @@ async function testBS(cdp, checks) {
         var panel = document.querySelector('[data-sheet-panel]');
         if (panel === null) return { panel: false };
         var card = document.querySelector('[data-timeline-strip]');
+        var bar = document.querySelector('[data-mobile-toolbar]');
         var rect = panel.getBoundingClientRect();
         var vh = window.innerHeight;
-        // 面板高度固定 80vh，故未位移时的基准顶 = 屏高 - 面板高
-        var baseTop = vh - rect.height;
+        // 抽屉底边让出工具栏：可用屏高扣掉 inset，基准顶 = 可用高 - 面板高
+        var inset = bar === null ? 0 : Math.max(0, vh - bar.getBoundingClientRect().top);
+        var availableH = vh - inset;
+        var baseTop = availableH - rect.height;
         var cardBottom = card === null ? null : card.getBoundingClientRect().bottom;
-        var midTop = cardBottom === null ? vh * 0.45 : cardBottom;
+        var midTop = cardBottom === null ? availableH * 0.45 : cardBottom;
         var expectedTop = [
           baseTop,
           Math.max(baseTop, midTop),
-          vh * 0.7
+          availableH * 0.7
         ];
         var minDelta = Infinity;
         for (var i = 0; i < expectedTop.length; i++) {
@@ -6234,6 +6240,78 @@ async function testBV(cdp, checks) {
       J(headerFixed),
     )
 
+    // BV.h：抽屉底边必须停在工具栏顶边，两者不重叠（全展开态）
+    const insetLock = await ev(
+      cdp,
+      `(function(){
+        var panel = document.querySelector('[data-sheet-panel]');
+        var bar = document.querySelector('[data-mobile-toolbar]');
+        if (panel === null || bar === null) return null;
+        var pr = panel.getBoundingClientRect();
+        var tr = bar.getBoundingClientRect();
+        return {
+          panelTop: pr.top,
+          panelBottom: pr.bottom,
+          toolbarTop: tr.top,
+          toolbarBottom: tr.bottom,
+          gap: Math.round((tr.top - pr.bottom) * 100) / 100,
+          overlap: pr.bottom > tr.top + 1 && pr.top < tr.bottom,
+          innerHeight: window.innerHeight
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.h 日志抽屉全展开：面板底边 <= 工具栏顶边 +1，两者不相交',
+      insetLock !== null && insetLock.panelBottom <= insetLock.toolbarTop + 1 && insetLock.overlap === false,
+      J(insetLock),
+    )
+
+    // BV.i：列表滚到底后最后一行必须完整露在面板内，且该行中心命中行元素（不是工具栏）
+    const lastRow = await ev(
+      cdp,
+      `(function(){
+        var list = document.querySelector('[data-log-list]');
+        var panel = document.querySelector('[data-sheet-panel]');
+        var bar = document.querySelector('[data-mobile-toolbar]');
+        if (list === null || panel === null) return null;
+        list.scrollTop = list.scrollHeight;
+        var rows = list.querySelectorAll('li');
+        if (rows.length === 0) return null;
+        var row = rows[rows.length - 1];
+        var rb = row.getBoundingClientRect();
+        var pr = panel.getBoundingClientRect();
+        var hit = document.elementFromPoint(
+          Math.round(rb.left + rb.width / 2),
+          Math.round(rb.top + rb.height / 2)
+        );
+        var scrollTop = list.scrollTop;
+        var maxScroll = list.scrollHeight - list.clientHeight;
+        list.scrollTop = 0;
+        return {
+          rows: rows.length,
+          scrollTop: scrollTop,
+          maxScroll: maxScroll,
+          rowTop: rb.top,
+          rowBottom: rb.bottom,
+          panelBottom: pr.bottom,
+          hitInRow: hit !== null && row.contains(hit),
+          hitInToolbar: hit !== null && bar !== null && bar.contains(hit),
+          hitTag: hit === null ? null : hit.tagName
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BV.i 日志列表滚到底：最后一行底边 <= 面板底边 +1，行中心命中行元素（非工具栏）',
+      lastRow !== null &&
+        lastRow.scrollTop > 0 &&
+        lastRow.rowBottom <= lastRow.panelBottom + 1 &&
+        lastRow.hitInRow === true &&
+        lastRow.hitInToolbar === false,
+      J(lastRow),
+    )
+
     const sizes = await ev(
       cdp,
       `(function(){
@@ -6335,6 +6413,8 @@ async function testBV(cdp, checks) {
     )
 
     // 关弹层 → 拖到 30vh 档，验证列表不塌陷、头部仍可见
+    // 拖拽距离取 380：抽屉让出工具栏后档位整体下移（253 / 349），300 会落在两档
+    // 中间并吸附到「卡片底边」档，测不到 30vh。
     await ev(
       cdp,
       `(function(){
@@ -6344,7 +6424,7 @@ async function testBV(cdp, checks) {
       })()`,
     )
     await sleep(150)
-    const snapped = await dragSheetDown(cdp, 300)
+    const snapped = await dragSheetDown(cdp, 380)
     const low = await ev(
       cdp,
       `(function(){
