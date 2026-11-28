@@ -12,7 +12,13 @@ import { PlayheadLayer } from './PlayheadLayer'
 import { PlayheadOffscreenHint } from './PlayheadOffscreenHint'
 import { TimeRuler } from './TimeRuler'
 import { WaveformLayer } from './WaveformLayer'
-import { DRAG_THRESHOLD_PX, WHEEL_MULTIPLIER } from './constants'
+import {
+  DRAG_THRESHOLD_PX,
+  PAN_MOMENTUM_MAX_VELOCITY,
+  PAN_MOMENTUM_MIN_VELOCITY,
+  PAN_MOMENTUM_TAU_MS,
+  WHEEL_MULTIPLIER,
+} from './constants'
 import { useTimelineViewportKernel, useViewportRef } from './useTimelineViewport'
 import { TimelineViewportContext } from './viewportContext'
 
@@ -46,6 +52,11 @@ export function TimelineStrip() {
   const attachViewport = useViewportRef(kernel)
 
   const rootRef = useRef<HTMLDivElement | null>(null)
+  /**
+   * 惯性取消器句柄。滚轮 effect 比手势 effect 先定义、拿不到闭包里的取消函数，
+   * 只能经 ref 调用；滚轮一开始就掐掉进行中的惯性。
+   */
+  const cancelMomentumRef = useRef<(() => void) | null>(null)
   const lines = useEditorStore((state) => state.document.lines)
   const replay = useEditorStore((state) => state.replay)
   const audioDurationMs = useEditorStore((state) => state.audioAsset?.durationMs ?? 0)
@@ -88,6 +99,8 @@ export function TimelineStrip() {
     const handleWheel = (event: WheelEvent): void => {
       // 拦下默认行为：否则 ctrl+wheel 会缩放整个页面
       event.preventDefault()
+      // 滚轮是新手势：先掐掉触屏惯性，否则两个来源同时写视口
+      cancelMomentumRef.current?.()
       if (event.ctrlKey || event.metaKey) {
         const rect = element.getBoundingClientRect()
         kernel.zoomAt(event.clientX - rect.left, Math.exp(-event.deltaY * ZOOM_SPEED))
@@ -150,8 +163,16 @@ export function TimelineStrip() {
     let pinch: { ids: [number, number]; lastDist: number } | null = null
     /** 本次手势是否已挂起跟随（只有真开始拖动 / 缩放才挂起，轻点不挂起）。 */
     let suspended = false
-    /** 本次手势是否发生过位移（决定松手后是否 snap 拉回）。 */
+    /** 本次手势是否发生过位移（决定松手后是否 snap 拉回；惯性期间保持 true）。 */
     let moved = false
+    /** 平移速度采样：只留最近 6 个、丢掉早于 120ms 的（松手判速用）。 */
+    let samples: Array<{ x: number; t: number }> = []
+    /** 惯性推进的 rAF 句柄（null = 当前没有排队中的帧）。 */
+    let momentumRaf: number | null = null
+    /** 是否处于惯性推进中（rAF 句柄在帧内会短暂置空，故单独标记）。 */
+    let momentumActive = false
+    /** 平移激活后挂的一次性 click 守卫定时器（400ms 兜底摘除）。 */
+    let clickGuardTimer: number | null = null
 
     const scrollPx = (): number => {
       const view = kernel.getFrame().view
@@ -180,6 +201,114 @@ export function TimelineStrip() {
       }
     }
 
+    /** 惯性收尾：撤帧、恢复跟随、清位移标记（幂等）。 */
+    const finishMomentum = (): void => {
+      if (momentumRaf !== null) {
+        cancelAnimationFrame(momentumRaf)
+        momentumRaf = null
+      }
+      if (!momentumActive) return
+      momentumActive = false
+      restoreFollow()
+      moved = false
+    }
+
+    /** 立即取消惯性（新手势 / 滚轮 / 升级 pinch / 卸载都会先走这里）。 */
+    const cancelMomentum = (): void => {
+      finishMomentum()
+    }
+    cancelMomentumRef.current = cancelMomentum
+
+    /**
+     * 一次性 click 守卫：捕获阶段吞掉「拖动之后浏览器补发的兼容 click」，
+     * 否则拖歌词空白松手会顺带清空选中。触发即摘，另设 400ms 兜底。
+     */
+    const suppressClick = (event: MouseEvent): void => {
+      event.stopPropagation()
+      event.preventDefault()
+      element.removeEventListener('click', suppressClick, true)
+      if (clickGuardTimer !== null) {
+        window.clearTimeout(clickGuardTimer)
+        clickGuardTimer = null
+      }
+    }
+
+    const armClickGuard = (): void => {
+      if (clickGuardTimer !== null) window.clearTimeout(clickGuardTimer)
+      element.addEventListener('click', suppressClick, true)
+      clickGuardTimer = window.setTimeout(() => {
+        element.removeEventListener('click', suppressClick, true)
+        clickGuardTimer = null
+      }, 400)
+    }
+
+    /**
+     * 记一次速度采样：只留最近 6 个，并丢掉早于 `t - 120ms` 的旧样本。
+     *
+     * 慢拖（相邻采样间隔 > 120ms）会被裁到只剩当前 1 个样本，
+     * 松手判速自然返回 0 —— 这是「慢滑不发惯性」的实现方式，别改成只按 100ms 窗口裁剪。
+     */
+    const recordSample = (x: number, t: number): void => {
+      samples.push({ x, t })
+      while (samples.length > 6) samples.shift()
+      const cutoff = t - 120
+      while (samples.length > 1 && samples[0].t < cutoff) samples.shift()
+    }
+
+    /** 松手判速：取最后 100ms 内首尾两个样本，返回手指速度（px/ms，夹在 ±MAX）。 */
+    const releaseVelocity = (endT: number): number => {
+      const recent = samples.filter((sample) => sample.t >= endT - 100)
+      if (recent.length < 2) return 0
+      const first = recent[0]
+      const last = recent[recent.length - 1]
+      const dt = last.t - first.t
+      if (dt <= 0) return 0
+      const raw = (last.x - first.x) / dt
+      return Math.min(PAN_MOMENTUM_MAX_VELOCITY, Math.max(-PAN_MOMENTUM_MAX_VELOCITY, raw))
+    }
+
+    /**
+     * 惯性推进：指数衰减的 rAF 循环，位移方向与拖拽一致（手指左滑 → 视图右移）。
+     *
+     * 边界交给 `panByPixels` 内部 clamp：上一帧下达的 step 若被边界吞掉一半以上即停。
+     * 帧内 `getFrame()` 拿到的是刚 flush 的值（内核的 flush 帧排在本次回调之前）。
+     */
+    const startMomentum = (velocityPxPerMs: number): void => {
+      let velocity = velocityPxPerMs
+      /** 上一帧下达的 step 与下达前的视口位移（下一帧据此判断是否被边界夹住）。 */
+      let pendingStep: number | null = null
+      let pendingBeforePx = 0
+      let lastTime = performance.now()
+      momentumActive = true
+
+      const step = (now: number): void => {
+        momentumRaf = null
+        const dt = Math.min(32, Math.max(1, now - lastTime))
+        lastTime = now
+        const currentPx = scrollPx()
+        if (pendingStep !== null) {
+          const actual = currentPx - pendingBeforePx
+          if (Math.abs(actual) < Math.abs(pendingStep) * 0.5) {
+            finishMomentum()
+            return
+          }
+        }
+        if (Math.abs(velocity) < PAN_MOMENTUM_MIN_VELOCITY) {
+          finishMomentum()
+          return
+        }
+        const delta = velocity * dt
+        velocity *= Math.exp(-dt / PAN_MOMENTUM_TAU_MS)
+        pendingStep = delta
+        pendingBeforePx = currentPx
+        // panByPixels 收的是「相对当前视口的增量」，故只传 -delta（与拖拽的 -dx 同向）
+        kernel.panByPixels(-delta)
+        momentumRaf = window.requestAnimationFrame(step)
+      }
+
+      momentumRaf = window.requestAnimationFrame(step)
+    }
+
     const release = (pointerId: number): void => {
       if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId)
     }
@@ -190,10 +319,13 @@ export function TimelineStrip() {
       pinch = null
       firstIsLyricBlock = false
       firstInScrollbar = false
+      samples = []
     }
 
     const handlePointerDown = (event: PointerEvent): void => {
       if (event.pointerType !== 'touch') return
+      // 新手势一律先掐掉进行中的惯性，避免两处同时写视口
+      cancelMomentum()
       const target = event.target instanceof Element ? event.target : null
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
 
@@ -205,7 +337,14 @@ export function TimelineStrip() {
           target.closest('[data-waveform-layer]') !== null &&
           target.closest('[data-wave-empty]') === null &&
           target.closest('button') === null
-        if (inWaveform) {
+        // 歌词块栏空白热区：落在歌词栏内，但不在块 / 按钮 / 滚动条上
+        const inLyricBlank =
+          target !== null &&
+          target.closest('[data-lyric-track]') !== null &&
+          target.closest('[data-lyric-block]') === null &&
+          target.closest('button') === null &&
+          target.closest('[data-timeline-scrollbar]') === null
+        if (inWaveform || inLyricBlank) {
           pan = {
             pointerId: event.pointerId,
             startX: event.clientX,
@@ -213,7 +352,6 @@ export function TimelineStrip() {
             startScrollPx: scrollPx(),
             active: false,
           }
-          element.setPointerCapture(event.pointerId)
         }
         return
       }
@@ -224,6 +362,7 @@ export function TimelineStrip() {
         release(pan.pointerId)
         pan = null
       }
+      samples = []
       const ids = [...pointers.keys()] as [number, number]
       const [idA, idB] = ids
       const a = pointers.get(idA)
@@ -267,10 +406,15 @@ export function TimelineStrip() {
           return
         }
         pan.active = true
+        // 指针捕获延后到真正开始拖动：轻点不捕获，click 仍能落到歌词栏根上清空选中
+        element.setPointerCapture(pan.pointerId)
+        armClickGuard()
         beginGesture()
         moved = true
       }
-      kernel.panByPixels(pan.startScrollPx + dx - scrollPx())
+      recordSample(event.clientX, event.timeStamp)
+      // 方向：手指左滑（dx<0）→ 视图右移看更晚的内容（与滚动条拇指手感相反）
+      kernel.panByPixels(pan.startScrollPx - dx - scrollPx())
     }
 
     const handlePointerEnd = (event: PointerEvent): void => {
@@ -278,13 +422,24 @@ export function TimelineStrip() {
       pointers.delete(event.pointerId)
       release(event.pointerId)
 
+      let velocity = 0
+      let panWasActive = false
       if (pinch !== null && (event.pointerId === pinch.ids[0] || event.pointerId === pinch.ids[1])) {
         pinch = null
       } else if (pan !== null && pan.pointerId === event.pointerId) {
+        panWasActive = pan.active
+        // 判速必须在清空采样之前：按最后 100ms 的首尾样本算手指速度
+        if (panWasActive && pointers.size === 0) velocity = releaseVelocity(event.timeStamp)
         pan = null
       }
 
       if (pointers.size === 0) {
+        if (panWasActive && Math.abs(velocity) >= PAN_MOMENTUM_MIN_VELOCITY) {
+          // 惯性期间保持跟随挂起（suspended / moved 由 finishMomentum 收尾）
+          resetPointers()
+          startMomentum(velocity)
+          return
+        }
         restoreFollow()
         moved = false
         resetPointers()
@@ -300,6 +455,18 @@ export function TimelineStrip() {
       element.removeEventListener('pointermove', handlePointerMove, true)
       element.removeEventListener('pointerup', handlePointerEnd, true)
       element.removeEventListener('pointercancel', handlePointerEnd, true)
+      // 卸载即取消惯性（不再恢复跟随：内核随组件一起销毁）
+      if (momentumRaf !== null) {
+        cancelAnimationFrame(momentumRaf)
+        momentumRaf = null
+      }
+      momentumActive = false
+      if (clickGuardTimer !== null) {
+        window.clearTimeout(clickGuardTimer)
+        clickGuardTimer = null
+      }
+      element.removeEventListener('click', suppressClick, true)
+      cancelMomentumRef.current = null
     }
   }, [adapters, kernel])
 

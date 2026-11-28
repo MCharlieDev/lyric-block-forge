@@ -6474,6 +6474,50 @@ async function testBW(cdp, checks) {
     };
   })()`
 
+  // 歌词块栏内的空白命中点（不在块 / 按钮 / 滚动条上）——网格扫描，避开播放头等覆盖层
+  const LYRIC_BLANK = `(function(){
+    var track = document.querySelector('[data-lyric-track]');
+    if (track === null) return null;
+    var r = track.getBoundingClientRect();
+    var xMin = r.left + 120, xMax = r.right - 20;
+    var yMin = r.top + 8, yMax = r.bottom - 8;
+    if (xMax <= xMin || yMax <= yMin) return null;
+    var cols = 16, rows = 6;
+    for (var row = 0; row < rows; row++) {
+      for (var col = 0; col < cols; col++) {
+        var x = xMin + ((xMax - xMin) * col) / (cols - 1);
+        var y = yMin + ((yMax - yMin) * row) / (rows - 1);
+        var el = document.elementFromPoint(x, y);
+        if (el === null) continue;
+        if (el.closest('[data-lyric-block]')) continue;
+        if (el.closest('button')) continue;
+        if (el.closest('[data-timeline-scrollbar]')) continue;
+        if (!el.closest('[data-lyric-track]')) continue;
+        return { x: Math.round(x), y: Math.round(y) };
+      }
+    }
+    return null;
+  })()`
+
+  /** 等触屏惯性收敛（连续 3 次采样位移 < 0.5ms），避免上一个子用例的惯性污染下一个。 */
+  async function settleView(cdp, maxMs = 2500) {
+    let last = null
+    let stable = 0
+    const t0 = Date.now()
+    while (Date.now() - t0 < maxMs) {
+      const v = await viewStart(cdp)
+      if (last !== null && Math.abs(v - last) < 0.5) {
+        stable += 1
+        if (stable >= 3) return v
+      } else {
+        stable = 0
+      }
+      last = v
+      await sleep(70)
+    }
+    return last
+  }
+
   try {
     await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
     await sleep(250)
@@ -6489,14 +6533,14 @@ async function testBW(cdp, checks) {
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
     await sleep(120)
 
-    // BW.a / BW.b：单指横拖波形（向右 → viewStart 增大），3 次 move 逐次采样
+    // BW.a / BW.b：单指横拖波形（向左 → viewStart 增大；本轮方向取反后与滚动条拇指相反），3 次 move 逐次采样
     const aSetup = await setView(cdp, 0, 6000)
     const ppms0 = aSetup.info.pixelsPerMs
     const a0 = await viewStart(cdp)
     const aSamples = []
     await touchStart(cdp, [{ x: tx, y: ty, id: 1 }])
     for (let i = 1; i <= 3; i += 1) {
-      await touchMove(cdp, [{ x: tx + 30 * i, y: ty, id: 1 }])
+      await touchMove(cdp, [{ x: tx - 30 * i, y: ty, id: 1 }])
       aSamples.push(await viewStart(cdp))
     }
     await touchEnd(cdp)
@@ -6518,6 +6562,7 @@ async function testBW(cdp, checks) {
     )
 
     // BW.c：触摸拖拇指 → 位移达「手指距离 ÷ factor」的 80% 以上
+    await settleView(cdp)
     const cSetup = await setView(cdp, 0, 6000)
     const c0 = await viewStart(cdp)
     const cInfo = cSetup.info
@@ -6582,6 +6627,164 @@ async function testBW(cdp, checks) {
       'BW.e 捏合后页面未缩放：visualViewport.scale === 1 且 innerWidth === 375',
       viewport !== null && viewport.scale === 1 && viewport.innerWidth === 375,
       J(viewport),
+    )
+
+    // ---- BW.g ~ BW.k：歌词空白热区 / 方向 / 速度惯性 / 打断 / 轻点清空选中 ----
+    // 页面侧采样探针：只记录 touch pointermove 的 clientX / timeStamp，供判速数字复算（不动业务逻辑）
+    await ev(
+      cdp,
+      `(function(){
+        window.__bwSamples = [];
+        window.__bwRecord = function(e){
+          if (e.pointerType !== 'touch') return;
+          window.__bwSamples.push({ x: e.clientX, t: e.timeStamp });
+          if (window.__bwSamples.length > 40) window.__bwSamples.shift();
+        };
+        document.addEventListener('pointermove', window.__bwRecord, true);
+        document.addEventListener('pointerdown', function(e){
+          if (e.pointerType === 'touch') window.__bwSamples = [];
+        }, true);
+      })()`,
+    )
+    const bwSamples = () => ev(cdp, 'window.__bwSamples || []')
+    /** 用页面侧样本复算最近两帧的手指速度（px/ms，与业务判速同源）。 */
+    const lastVelocity = (list) => {
+      if (!Array.isArray(list) || list.length < 2) return 0
+      const a = list[list.length - 2]
+      const b = list[list.length - 1]
+      return b.t === a.t ? 0 : (b.x - a.x) / (b.t - a.t)
+    }
+
+    // BW.g：歌词块栏空白横拖 80px → 视口位移 ≥ 60px 等效，且选中状态不变
+    await settleView(cdp)
+    const gSetup = await setView(cdp, 0, 6000)
+    const gPpms = gSetup.info.pixelsPerMs
+    await ev(cdp, '__lrc.store.getState().selectLine(__lrc.ids()[0])')
+    await sleep(80)
+    const gSel0 = await ev(cdp, '__lrc.sel()')
+    const gBlank = await ev(cdp, LYRIC_BLANK)
+    if (gBlank === null) throw new Error('no blank point in [data-lyric-track]')
+    const g0 = await viewStart(cdp)
+    await touchStart(cdp, [{ x: gBlank.x, y: gBlank.y, id: 1 }])
+    for (let i = 1; i <= 4; i += 1) {
+      await touchMove(cdp, [{ x: gBlank.x - 20 * i, y: gBlank.y, id: 1 }])
+    }
+    await touchEnd(cdp)
+    await sleep(120)
+    const g1 = await viewStart(cdp)
+    const gSel1 = await ev(cdp, '__lrc.sel()')
+    const gDxPx = Math.abs(g1 - g0) * gPpms
+    const gSelSame =
+      gSel0.lineIds.join(',') === gSel1.lineIds.join(',') && gSel1.lineIds.length === 1
+    assert(
+      checks,
+      'BW.g 歌词块栏空白横拖 80px → 视口位移 ≥ 60px 等效，且选中不变',
+      gDxPx >= 60 && gSelSame,
+      `dxPx=${gDxPx.toFixed(1)}, sel=${gSel0.lineIds.join(',')} -> ${gSel1.lineIds.join(',') || '(empty)'}`,
+    )
+
+    // BW.h：方向取反 —— 向左拖（dx<0）→ startMs 增大
+    await settleView(cdp)
+    await setView(cdp, 0, 6000)
+    const h0 = await viewStart(cdp)
+    await touchStart(cdp, [{ x: tx, y: ty, id: 1 }])
+    await touch(cdp, 'touchMove', [{ x: tx - 40, y: ty, id: 1 }])
+    await sleep(50)
+    const hMid = await viewStart(cdp)
+    await touch(cdp, 'touchMove', [{ x: tx - 80, y: ty, id: 1 }])
+    await sleep(50)
+    const h1 = await viewStart(cdp)
+    await touchEnd(cdp)
+    assert(
+      checks,
+      'BW.h 手指左滑（dx<0）→ startMs 增大（方向与滚动条拇指相反）',
+      hMid > h0 + 0.5 && h1 > hMid + 0.5,
+      `${Math.round(h0)} -> ${Math.round(hMid)} -> ${Math.round(h1)}`,
+    )
+
+    // BW.i：惯性 —— 快甩 3 次（两帧各 -60px、间隔 16ms）vs 慢拖 1 次（同样 120px、间隔 200ms）
+    const iSetup = await setView(cdp, 0, 6000)
+    const ippms = iSetup.info.pixelsPerMs
+    const fastExtras = []
+    const fastVs = []
+    for (let n = 0; n < 3; n += 1) {
+      await settleView(cdp)
+      await setView(cdp, 0, 6000)
+      await touchStart(cdp, [{ x: tx, y: ty, id: 1 }])
+      await touch(cdp, 'touchMove', [{ x: tx - 60, y: ty, id: 1 }])
+      await sleep(16)
+      await touch(cdp, 'touchMove', [{ x: tx - 120, y: ty, id: 1 }])
+      await sleep(16)
+      const samples = await bwSamples()
+      await touchEnd(cdp)
+      const rel = await viewStart(cdp)
+      await sleep(400)
+      const fin = await viewStart(cdp)
+      fastExtras.push((fin - rel) * ippms)
+      fastVs.push(lastVelocity(samples))
+      console.log(
+        `  [INFO] BW.i 快甩#${n + 1} v=${fastVs[n].toFixed(2)}px/ms 额外位移=${fastExtras[n].toFixed(1)}px`,
+      )
+    }
+    await settleView(cdp)
+    await setView(cdp, 0, 6000)
+    await touchStart(cdp, [{ x: tx, y: ty, id: 1 }])
+    await touch(cdp, 'touchMove', [{ x: tx - 60, y: ty, id: 1 }])
+    await sleep(200)
+    await touch(cdp, 'touchMove', [{ x: tx - 120, y: ty, id: 1 }])
+    await sleep(200)
+    const slowSamples = await bwSamples()
+    await touchEnd(cdp)
+    const iSlowRel = await viewStart(cdp)
+    await sleep(400)
+    const iSlowFin = await viewStart(cdp)
+    const slowExtraPx = (iSlowFin - iSlowRel) * ippms
+    console.log(
+      `  [INFO] BW.i 慢拖 v=${lastVelocity(slowSamples).toFixed(2)}px/ms 额外位移=${slowExtraPx.toFixed(1)}px`,
+    )
+    assert(
+      checks,
+      'BW.i 快甩额外位移 > 20px（3 次），慢拖额外位移 < 8px',
+      fastExtras.every((px) => px > 20) && slowExtraPx < 8,
+      `fast=[${fastExtras.map((px) => px.toFixed(1)).join(', ')}], slow=${slowExtraPx.toFixed(1)}, v=[${fastVs.map((v) => v.toFixed(2)).join(', ')}]`,
+    )
+
+    // BW.j：甩动中第二次 pointerdown → 惯性立刻停
+    await settleView(cdp)
+    await setView(cdp, 0, 6000)
+    const jPpms = (await viewGeom(cdp)).pixelsPerMs
+    await touchStart(cdp, [{ x: tx, y: ty, id: 1 }])
+    await touch(cdp, 'touchMove', [{ x: tx - 60, y: ty, id: 1 }])
+    await sleep(16)
+    await touch(cdp, 'touchMove', [{ x: tx - 120, y: ty, id: 1 }])
+    await sleep(16)
+    await touchEnd(cdp)
+    await sleep(80)
+    await touchStart(cdp, [{ x: tx, y: ty, id: 1 }])
+    const j0 = await viewStart(cdp)
+    await sleep(150)
+    const j1 = await viewStart(cdp)
+    await touchEnd(cdp)
+    const jPx = Math.abs(j1 - j0) * jPpms
+    assert(checks, 'BW.j 甩动中再次按下 → 惯性立刻停（前后读数差 < 2px）', jPx < 2, `dxPx=${jPx.toFixed(2)}`)
+
+    // BW.k：轻点歌词空白 → 选中被清空（回归保护，防止 click 守卫误吞轻点）
+    await settleView(cdp)
+    await setView(cdp, 0, 6000)
+    const kBlank = await ev(cdp, LYRIC_BLANK)
+    if (kBlank === null) throw new Error('no blank point in [data-lyric-track]')
+    await ev(cdp, '__lrc.store.getState().selectLine(__lrc.ids()[0])')
+    await sleep(80)
+    const kSel0 = await ev(cdp, '__lrc.sel()')
+    await touchStart(cdp, [{ x: kBlank.x, y: kBlank.y, id: 1 }])
+    await touchEnd(cdp)
+    await sleep(150)
+    const kSel1 = await ev(cdp, '__lrc.sel()')
+    assert(
+      checks,
+      'BW.k 轻点歌词空白 → 选中被清空',
+      kSel0.lineIds.length === 1 && kSel1.lineIds.length === 0,
+      `sel=${kSel0.lineIds.join(',')} -> ${kSel1.lineIds.join(',') || '(empty)'}`,
     )
 
     // BW.f：桌面零变化 —— 鼠标横拖波形不动视口（先关掉触摸模拟，避免鼠标被转成触摸）

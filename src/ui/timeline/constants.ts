@@ -194,6 +194,18 @@ export const GRID_SNAP_BUFFER_PX = 8
 export const DRAG_THRESHOLD_PX = 4
 
 /**
+ * 触屏单指平移的惯性时间常数（毫秒）：松手后速度按 `exp(-dt / τ)` 衰减，
+ * 累计额外位移约 `v0 × τ`。越大滑得越远。
+ */
+export const PAN_MOMENTUM_TAU_MS = 260
+
+/** 触屏平移的判速上限（px/ms）：超过即夹到该值，防止超快甩动飞出天边。 */
+export const PAN_MOMENTUM_MAX_VELOCITY = 2
+
+/** 触屏平移的判速下限（px/ms）：低于它视为慢滑，不发惯性。 */
+export const PAN_MOMENTUM_MIN_VELOCITY = 0.05
+
+/**
  * 拖动误触下限（毫秒）：松手时位移小于它视为误触，
  * 不写日志、位置复位（已打轴的行按 deltaMs 判、未打轴的行按落点与原占位的差判）。
  */

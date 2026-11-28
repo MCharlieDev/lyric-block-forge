@@ -1046,6 +1046,7 @@ export function LyricTrack() {
 
   return (
     <div
+      data-lyric-track
       className="relative shrink-0 overflow-hidden border-t border-divider bg-canvas"
       style={{ height: `${LYRIC_TRACK_HEIGHT_PX}px` }}
       onClick={handleTrackClick}
