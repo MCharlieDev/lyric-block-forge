@@ -428,6 +428,33 @@ export function nudgeSelection(deltaMs: number): void {
 }
 
 /**
+ * 表头「整体偏移」入口：把当前勾选的全部行按 `deltaMs` 整行平移（行内字级相对位置不动）。
+ *
+ * 与 {@link nudgeSelection} 的差别只在守卫口径，底层行为完全复用：
+ * - 非有限值 / 0 → 静默返回（没有可执行的偏移）；
+ * - 无勾选 → toast 提示（表头按钮需要可见反馈，快捷键才可以静默）；
+ * - 勾选集含不可平移行 → toast 拒绝（不能"点了没反应"）；
+ * - 合法 → {@link moveLinesByOffset}（单行落 `nudgeLine`，多行落 `selection-offset`）。
+ *
+ * 不复用 `nudgeSelection` 的字级优先分支：表头语义是"整行移"，不能只动游标所在的那个字。
+ * "字级不动"是天然的：`nudgeLine` 会把该行全部 `wordRefs` 一起加偏移。
+ */
+export function shiftSelectionLines(deltaMs: number): void {
+  if (!Number.isFinite(deltaMs) || deltaMs === 0) return
+  const store = useEditorStore.getState()
+  if (store.selection.lineIds.length === 0) {
+    showToast('请先勾选要移动的歌词行')
+    return
+  }
+  const allMovable = store.selection.lineIds.every((id) => lineIsMovable(store.replay, id))
+  if (!allMovable) {
+    showToast('无法微调：所选行含未打轴行')
+    return
+  }
+  store.moveLinesByOffset(store.selection.lineIds, deltaMs)
+}
+
+/**
  * 删除当前选中的全部行（多选删除，键盘 Delete / Backspace 的等价命令）。
  *
  * 类型无关：作用于 `selection.lineIds` 全集。无选中 → 静默返回。

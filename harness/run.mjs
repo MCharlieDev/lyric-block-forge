@@ -101,6 +101,7 @@ import testBV from './tests/BV.mjs'
 import testBW from './tests/BW.mjs'
 import testBX from './tests/BX.mjs'
 import testBY from './tests/BY.mjs'
+import testBZ from './tests/BZ.mjs'
 
 /* ------------------------------ bootstrap ----------------------------- */
 const BOOTSTRAP = `
@@ -1112,6 +1113,7 @@ const TESTS = [
   ['BW', '移动端触屏手势：波形单指平移 / 滑条拇指拖动 / 双指缩放 / 页面不缩放 / 桌面零变化', testBW],
   ['BX', '歌词列表行首多选框 + 标题行全选（桌面 / 移动共用同一组件）', testBX],
   ['BY', '拖拽中块内 / 列表时间戳实时跟随位移（零 React 重渲染）', testBY],
+  ['BZ', '歌词列表标题行整体偏移：输入框 + 移动按钮接到 moveLinesByOffset', testBZ],
 ]
 
 async function main() {

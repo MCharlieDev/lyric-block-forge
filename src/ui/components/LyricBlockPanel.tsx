@@ -1,10 +1,23 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getReplayedLineTimes, getReplayedWordTime, type LyricLine } from '@core'
 import { selectVisibleLines, useEditorStore } from '../stores/editorStore'
+import { shiftSelectionLines } from '../utils/editorCommands'
 import { formatTimecode } from '../utils/format'
 import { LineActionIcon } from './LineActionIcons'
 import { LineActionSheet, type LineActionItem } from './LineActionSheet'
 import { PanelFrame } from './PanelFrame'
+
+/** 表头整体偏移框：去掉首尾空白与全部千分位逗号后要求整数；非法返回 null。 */
+function parseShiftDraft(text: string): number | null {
+  const normalized = text.trim().replace(/,/g, '')
+  if (!/^-?\d+$/.test(normalized)) return null
+  return Number(normalized)
+}
+
+/** 表头整体偏移框：提交 / 失焦时补千分位（-1250 → -1,250），编辑中不格式化。 */
+function formatShiftDraft(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
 
 /**
  * 收窄断点 —— 量的是**歌词列表面板自身**的宽度，不是视口宽度。
@@ -213,13 +226,64 @@ export function LyricBlockPanel() {
     if (sheetLineId !== null && sheetLine === null) closeSheet()
   }, [sheetLineId, sheetLine, closeSheet])
 
+  // 表头「整体偏移」：草稿 + 上一次有效值（仅 Esc 用它回填）。
+  // 编辑中允许裸数字（不插千分位，避免光标跳），只在提交成功或合法失焦时格式化。
+  const [shiftDraft, setShiftDraft] = useState('')
+  const [shiftLastValid, setShiftLastValid] = useState('')
+  const shiftDelta = parseShiftDraft(shiftDraft)
+  // Esc 回填后紧跟着 blur：让这次 blur 跳过格式化，避免用旧草稿覆盖回填值
+  const skipBlurFormatRef = useRef(false)
+
+  const applyShift = useCallback(() => {
+    const delta = parseShiftDraft(shiftDraft)
+    if (delta === null) return
+    shiftSelectionLines(delta)
+    // 保留数值（不累加、不清空），只把展示形态改成带千分位
+    const formatted = formatShiftDraft(delta)
+    setShiftDraft(formatted)
+    setShiftLastValid(formatted)
+  }, [shiftDraft])
+
+  // 失焦口径：合法且非空 → 只补千分位；空 / 非法 → 原样保留（按钮保持 disabled）。
+  // 不回填 lastValid —— 那是 Esc 独有的行为。
+  const handleShiftBlur = useCallback(() => {
+    if (skipBlurFormatRef.current) {
+      skipBlurFormatRef.current = false
+      return
+    }
+    const delta = parseShiftDraft(shiftDraft)
+    if (delta === null) return
+    const formatted = formatShiftDraft(delta)
+    setShiftDraft(formatted)
+    setShiftLastValid(formatted)
+  }, [shiftDraft])
+
+  const handleShiftKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        applyShift()
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        skipBlurFormatRef.current = true
+        setShiftDraft(shiftLastValid)
+        event.currentTarget.blur()
+      }
+    },
+    [applyShift, shiftLastValid],
+  )
+
   return (
     <>
       <PanelFrame
         title="歌词块"
         className="flex-1"
         headerLead={
-          <span className="flex items-center gap-1">
+          <span className="flex min-w-0 shrink items-center gap-1">
             <input
               ref={selectAllRef}
               type="checkbox"
@@ -230,6 +294,30 @@ export function LyricBlockPanel() {
               className="h-4 w-4"
             />
             <span className="text-[11px] text-neutral-500">全选</span>
+            <span className="flex min-w-0 shrink items-center gap-1">
+              <input
+                data-line-shift-input=""
+                inputMode="numeric"
+                placeholder="±毫秒"
+                aria-label="整体偏移毫秒"
+                value={shiftDraft}
+                onChange={(event) => setShiftDraft(event.currentTarget.value)}
+                onKeyDown={handleShiftKeyDown}
+                onBlur={handleShiftBlur}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+                className="h-6 w-[72px] min-w-0 shrink rounded border border-white/10 bg-white/5 px-1.5 text-right text-[11px] tabular-nums"
+              />
+              <button
+                type="button"
+                data-line-shift-apply=""
+                disabled={shiftDelta === null}
+                onClick={applyShift}
+                className="h-6 shrink-0 whitespace-nowrap rounded border border-white/10 bg-white/5 px-2 text-[11px] text-neutral-300 hover:bg-white/10 disabled:opacity-40"
+              >
+                移动
+              </button>
+            </span>
           </span>
         }
         actions={
