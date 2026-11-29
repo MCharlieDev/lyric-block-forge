@@ -214,7 +214,7 @@ export function LyricBlockPanel() {
                   行根必须是 div 而不是 button：右侧要嵌独立 button，
                   而 button 不能嵌套 button（HTML 规范，浏览器行为未定义）。
                   文本热区保留 role=button + tabIndex + Enter，补回键盘可达性。
-                  Space 不在行内处理：交给全局打轴（stampActiveLine），
+                  Space 不在行内处理：交给全局打轴（stampAtCursor），
                   否则行处理器会先把选区拉回焦点行。
                 */}
                 <div className="flex items-start">

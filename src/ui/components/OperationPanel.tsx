@@ -5,7 +5,7 @@ import {
   moveSelection,
   nudgeSelection,
   seekPlayhead,
-  stampActiveLine,
+  stampAtCursor,
   togglePlayback,
 } from '../utils/editorCommands'
 import { formatDuration } from '../utils/format'
@@ -239,7 +239,7 @@ export function OperationPanel() {
         <button
           type="button"
           data-op-action="stamp"
-          onClick={() => stampActiveLine(adapters)}
+          onClick={() => stampAtCursor(adapters)}
           className={`${BUTTON_CLASS} flex h-full w-full items-center justify-center whitespace-nowrap px-1 text-[clamp(0.875rem,4vw,1.125rem)] font-medium`}
         >
           打轴

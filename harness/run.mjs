@@ -6704,6 +6704,232 @@ async function testBV(cdp, checks) {
       J({ heightSamples, handleSamples, toolbarTop: lastTailGeo && lastTailGeo.toolbarTop }),
     )
 
+    // BV.l / BV.m / BV.n：打轴按钮统一走 stampAtCursor（与空格同口径）
+    // 摆好当前行 / 字级游标 / 播放头后，真实点击移动端「操作」抽屉里的打轴按钮。
+    const closeAnySheet = async () => {
+      await ev(
+        cdp,
+        `(function(){
+          var btn = document.querySelector('[data-sheet-collapse]');
+          if (btn !== null) btn.click();
+          return true;
+        })()`,
+      )
+      await sleep(300)
+    }
+    // 歌词列表行的点击点：按 visibleIds 下标定位；行可能被滚出可视区，先滚动居中
+    const lyricRowPoint = async (lineId, visibleList) => {
+      const index = visibleList.indexOf(lineId)
+      if (index < 0) return null
+      const scrolled = await ev(
+        cdp,
+        `(function(){
+          var heads = [].slice.call(document.querySelectorAll('h2'));
+          var head = null;
+          for (var i = 0; i < heads.length; i += 1) {
+            if ((heads[i].textContent || '').trim() === '歌词块') { head = heads[i]; break; }
+          }
+          if (head === null) return false;
+          var panel = head.closest('header').parentElement;
+          var rows = [].slice.call(panel.querySelectorAll('li [role="button"]'));
+          var el = rows[${index}];
+          if (el === undefined) return false;
+          el.scrollIntoView({ block: 'center', inline: 'nearest' });
+          return true;
+        })()`,
+      )
+      if (scrolled !== true) return null
+      await sleep(120)
+      return ev(
+        cdp,
+        `(function(){
+          var heads = [].slice.call(document.querySelectorAll('h2'));
+          var head = null;
+          for (var i = 0; i < heads.length; i += 1) {
+            if ((heads[i].textContent || '').trim() === '歌词块') { head = heads[i]; break; }
+          }
+          if (head === null) return null;
+          var panel = head.closest('header').parentElement;
+          var rows = [].slice.call(panel.querySelectorAll('li [role="button"]'));
+          var el = rows[${index}];
+          if (el === undefined) return null;
+          var r = el.getBoundingClientRect();
+          var x = Math.round(r.left + r.width / 2);
+          var y = Math.round(r.top + r.height / 2);
+          var hit = document.elementFromPoint(x, y);
+          return { x: x, y: y, hit: hit !== null && (hit === el || el.contains(hit)) };
+        })()`,
+      )
+    }
+    const clickLyricRow = async (lineId, visibleList) => {
+      const point = await lyricRowPoint(lineId, visibleList)
+      if (point === null || point.hit !== true) return { clicked: false, point }
+      await pressAt(cdp, point.x, point.y)
+      await sleep(20)
+      await releaseAt(cdp, point.x, point.y)
+      await sleep(160)
+      return { clicked: true, point }
+    }
+    // 「操作」抽屉里的打轴按钮：真实点击 + 命中检测（被裁掉 / 被遮住时直接暴露）
+    const clickStampButton = async () => {
+      const point = await ev(
+        cdp,
+        `(function(){
+          var el = document.querySelector('[data-op-action="stamp"]');
+          if (el === null) return null;
+          var r = el.getBoundingClientRect();
+          var x = Math.round(r.left + r.width / 2);
+          var y = Math.round(r.top + r.height / 2);
+          var hit = document.elementFromPoint(x, y);
+          return { x: x, y: y, top: r.top, bottom: r.bottom, hit: hit !== null && (hit === el || el.contains(hit)) };
+        })()`,
+      )
+      if (point === null || point.hit !== true) return { clicked: false, point }
+      await pressAt(cdp, point.x, point.y)
+      await sleep(20)
+      await releaseAt(cdp, point.x, point.y)
+      await sleep(200)
+      return { clicked: true, point }
+    }
+    const cursorEq = (a, b) =>
+      a === null || b === null ? a === b : a.lineId === b.lineId && a.wordIndex === b.wordIndex
+
+    const idsForStamp = await ev(cdp, '__lrc.ids()')
+    const visibleForStamp = await ev(cdp, '__lrc.visibleIds()')
+    const sl0 = idsForStamp[0]
+    const sl1 = idsForStamp[1]
+    const sl0Next = visibleForStamp[visibleForStamp.indexOf(sl0) + 1] ?? null
+    const sl1Next = visibleForStamp[visibleForStamp.indexOf(sl1) + 1] ?? null
+
+    // BV.l：有字级行，游标停在第 2 字 → 只打该字；行级逐项不变；游标按规则顺延
+    await closeAnySheet()
+    const rowL = await clickLyricRow(sl0, visibleForStamp)
+    const cursorAfterRowL = await ev(cdp, '__lrc.wordCursor()')
+    const timesLBefore = await ev(cdp, `__lrc.times(${J(sl0)})`)
+    const X_L = 14000
+    await ev(cdp, `__lrc.store.getState().setWordCursor(${J(sl0)}, 1)`)
+    await ev(cdp, `__lrc.store.getState().setPlayhead(${X_L})`)
+    await clickToolbar('操作')
+    await sleep(350)
+    const stampL = await clickStampButton()
+    const wordsL = await ev(cdp, `__lrc.wordTimes(${J(sl0)})`)
+    const timesLAfter = await ev(cdp, `__lrc.times(${J(sl0)})`)
+    const cursorL = await ev(cdp, '__lrc.wordCursor()')
+    const selL = await ev(cdp, '__lrc.sel()')
+    const nextWordsL = sl0Next === null ? null : await ev(cdp, `__lrc.wordTimes(${J(sl0Next)})`)
+    const wordCountL = wordsL === null ? 0 : wordsL.length
+    const expectedCursorL =
+      wordCountL > 2
+        ? { lineId: sl0, wordIndex: 2 }
+        : sl0Next !== null && nextWordsL !== null && nextWordsL.length > 0
+          ? { lineId: sl0Next, wordIndex: 0 }
+          : null
+    const expectedActiveL = wordCountL > 2 ? sl0 : sl0Next
+    assert(
+      checks,
+      'BV.l 打轴按钮（有字级 + 游标在第 2 字）：只写该字时间、行级逐项不变、游标顺延',
+      rowL.clicked === true &&
+        cursorAfterRowL !== null &&
+        cursorAfterRowL.lineId === sl0 &&
+        cursorAfterRowL.wordIndex === 0 &&
+        stampL.clicked === true &&
+        wordsL !== null &&
+        wordsL[1] === X_L &&
+        J(timesLAfter) === J(timesLBefore) &&
+        cursorEq(cursorL, expectedCursorL) &&
+        selL.activeLineId === expectedActiveL,
+      J({
+        rowClicked: rowL.clicked,
+        cursorAfterRow: cursorAfterRowL,
+        wordCount: wordCountL,
+        wordTimes: wordsL,
+        stampClicked: stampL.clicked,
+        stampPoint: stampL.point,
+        timesBefore: timesLBefore,
+        timesAfter: timesLAfter,
+        cursorAfter: cursorL,
+        expectedCursor: expectedCursorL,
+        activeLineId: selL.activeLineId,
+        expectedActive: expectedActiveL,
+        X: X_L,
+      }),
+    )
+
+    // BV.m：有字级行但游标为空 → 从首字开始；行级逐项不变
+    await closeAnySheet()
+    const rowM = await clickLyricRow(sl0, visibleForStamp)
+    const selMBefore = await ev(cdp, '__lrc.sel()')
+    const timesMBefore = await ev(cdp, `__lrc.times(${J(sl0)})`)
+    const X_M = 15000
+    await ev(cdp, `__lrc.store.getState().setWordCursor(null)`)
+    await ev(cdp, `__lrc.store.getState().setPlayhead(${X_M})`)
+    await clickToolbar('操作')
+    await sleep(350)
+    const stampM = await clickStampButton()
+    const wordsM = await ev(cdp, `__lrc.wordTimes(${J(sl0)})`)
+    const timesMAfter = await ev(cdp, `__lrc.times(${J(sl0)})`)
+    const cursorM = await ev(cdp, '__lrc.wordCursor()')
+    assert(
+      checks,
+      'BV.m 打轴按钮（游标为空）：从首字开始、只写第 1 字时间、行级逐项不变',
+      rowM.clicked === true &&
+        selMBefore.activeLineId === sl0 &&
+        stampM.clicked === true &&
+        wordsM !== null &&
+        wordsM[0] === X_M &&
+        J(timesMAfter) === J(timesMBefore) &&
+        cursorM !== null &&
+        cursorM.lineId === sl0 &&
+        cursorM.wordIndex === 1,
+      J({
+        rowClicked: rowM.clicked,
+        wordTimes: wordsM,
+        stampClicked: stampM.clicked,
+        stampPoint: stampM.point,
+        timesBefore: timesMBefore,
+        timesAfter: timesMAfter,
+        cursorAfter: cursorM,
+        X: X_M,
+      }),
+    )
+
+    // BV.n：无字级行 → 完全走行级路径（时间 +1、值为播放头、选区跳到下一可见行）
+    await closeAnySheet()
+    const rowN = await clickLyricRow(sl1, visibleForStamp)
+    const selNBefore = await ev(cdp, '__lrc.sel()')
+    // 先把行级清空：manual-timestamp 的 absolute 写 index 0（覆盖，不追加），
+    // 只有「未打轴行」才会出现长度 +1 的补打路径
+    await ev(cdp, `__lrc.store.getState().clearLineTime(${J(sl1)})`)
+    const timesNBefore = await ev(cdp, `__lrc.times(${J(sl1)})`)
+    const X_N = 16000
+    await ev(cdp, `__lrc.store.getState().setPlayhead(${X_N})`)
+    await clickToolbar('操作')
+    await sleep(350)
+    const stampN = await clickStampButton()
+    const timesNAfter = await ev(cdp, `__lrc.times(${J(sl1)})`)
+    const selNAfter = await ev(cdp, '__lrc.sel()')
+    assert(
+      checks,
+      'BV.n 打轴按钮（无字级行）：行级时间 +1、值为播放头、选区跳到下一可见行',
+      rowN.clicked === true &&
+        selNBefore.activeLineId === sl1 &&
+        stampN.clicked === true &&
+        timesNAfter.length === timesNBefore.length + 1 &&
+        timesNAfter[timesNAfter.length - 1] === X_N &&
+        selNAfter.activeLineId === sl1Next,
+      J({
+        rowClicked: rowN.clicked,
+        stampClicked: stampN.clicked,
+        stampPoint: stampN.point,
+        timesBefore: timesNBefore,
+        timesAfter: timesNAfter,
+        activeBefore: selNBefore.activeLineId,
+        activeAfter: selNAfter.activeLineId,
+        expectedActive: sl1Next,
+        X: X_N,
+      }),
+    )
+
     // 收尾：收起抽屉，避免影响后续组
     await ev(
       cdp,

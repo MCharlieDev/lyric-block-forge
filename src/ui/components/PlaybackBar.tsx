@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useAdapters } from '../context/AdapterContext'
 import { useEditorStore } from '../stores/editorStore'
-import { seekPlayhead, stampActiveLine, togglePlayback } from '../utils/editorCommands'
+import { seekPlayhead, stampAtCursor, togglePlayback } from '../utils/editorCommands'
 import { formatDuration } from '../utils/format'
 
 /**
@@ -88,7 +88,7 @@ export function PlaybackBar() {
 
       <button
         type="button"
-        onClick={() => stampActiveLine(adapters)}
+        onClick={() => stampAtCursor(adapters)}
         title="打轴（空格）"
         className="w-16 shrink-0 rounded border border-divider px-2 py-1 text-xs text-neutral-200 hover:border-accent/60 hover:text-accent md:w-20 md:px-3"
       >
