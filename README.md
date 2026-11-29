@@ -5,7 +5,7 @@
 [![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB)](https://react.dev/)
 [![Zustand](https://img.shields.io/badge/Zustand-2C2C2C?style=flat-square&logo=react&logoColor=white)]()
 [![TailwindCSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=flat-square&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
-[![tests](https://img.shields.io/badge/tests-906%20passed-success?style=flat-square)](#当前状态与路线图)
+[![tests](https://img.shields.io/badge/tests-908%20passed-success?style=flat-square)](#当前状态与路线图)
 [![license](https://img.shields.io/badge/license-BSL%201.1-blue?style=flat-square)](LICENSE)
 
 > 一个给歌词创作者用的离线 LRC 编辑器：把歌词当成时间轴上的**块**来拖，而不是表格里的**行**来填。
@@ -180,7 +180,7 @@ npm run deploy     # 构建并发布到 gh-pages 分支
 **质量基线：**
 - `tsc -b --noEmit` 退出码 0
 - `vitest` 211 / 211 通过
-- `harness` 695 / 695 通过，0 失败
+- `harness` 697 / 697 通过，0 失败
 
 > 本节数字与徽章由 `npm run baseline:sync` 写入，唯一出处是 [交接文档 §7](docs/交接文档.md)；手改会与 §7 脱钩。
 

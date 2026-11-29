@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AudioAsset } from '@core'
 import { useAdapters } from '../context/AdapterContext'
 import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import {
+  clearSession,
   loadAudioBlob,
   loadSession,
   saveAudioBlob,
@@ -14,6 +15,13 @@ import {
 
 /** 变更后等这么久再落盘，避免连续拖动 / 输入把 IndexedDB 写爆。 */
 const SAVE_DEBOUNCE_MS = 800
+
+/** 启动询问弹窗需要的会话摘要。 */
+export interface PendingRestore {
+  savedAt: number
+  lineCount: number
+  logCount: number
+}
 
 /** 把当前 store 的快照写进 `session/current`。 */
 async function writeSessionFromStores(): Promise<void> {
@@ -87,29 +95,28 @@ function waitForSettingsHydrated(): Promise<void> {
  * 会话持久化：启动恢复 + 变更自动保存。
  *
  * **`hydrated === false` 期间保存器完全沉默**——启动时 store 还是 demo 文档，
- * 任何一次误保存都会把用户的会话覆盖掉。
+ * 任何一次误保存都会把用户的会话覆盖掉。有记录但未开启自动恢复时，`hydrated`
+ * 会一直保持 `false` 直到用户点「恢复 / 重新开始」。
  */
-export function useSessionPersistence(): { hydrated: boolean } {
+export function useSessionPersistence(): {
+  hydrated: boolean
+  pendingRestore: PendingRestore | null
+  restoreSession: () => Promise<void>
+  discardSession: () => Promise<void>
+} {
   const adapters = useAdapters()
   const [hydrated, setHydrated] = useState(false)
   const hydratedRef = useRef(false)
   const timerRef = useRef<number | null>(null)
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null)
+  // 启动读到、但等用户作答的那条库记录
+  const recordRef = useRef<SessionRecord | null>(null)
+  // 「重新开始」清库后到首次真实变更之间不许回写，否则刷新又把空文档写回去
+  const savingEnabledRef = useRef(true)
 
-  // 启动恢复：一次性把 document / log / settings / audioAsset 灌回 store
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      const record = await loadSession()
-      if (cancelled) return
-      if (record === null) {
-        hydratedRef.current = true
-        setHydrated(true)
-        return
-      }
-
-      await waitForSettingsHydrated()
-      if (cancelled) return
-
+  /** 把一条库记录整体装回 store（音频按需重建）。 */
+  const applyRecord = useCallback(
+    async (record: SessionRecord): Promise<void> => {
       let document = record.document
       let audioAsset: AudioAsset | null = null
       if (record.audio !== null) {
@@ -155,25 +162,82 @@ export function useSessionPersistence(): { hydrated: boolean } {
         document = { ...document, audioRef: null }
       }
 
-      if (cancelled) return
       useEditorStore.getState().hydrateFromSession({
         document,
         log: record.log,
-        settings: record.settings,
+        // 启动开关是当前偏好，不能被旧快照回滚——否则刚勾的「以后自动恢复」立即失效
+        settings: {
+          ...record.settings,
+          sessionRestoreAuto: useSettingsStore.getState().settings.sessionRestoreAuto,
+        },
         audioAsset,
       })
-      hydratedRef.current = true
-      setHydrated(true)
+    },
+    [adapters],
+  )
+
+  // 启动：设置回读完成后读库，按开关决定静默恢复还是挂起询问
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      // 是否静默恢复取决于 localStorage 里的开关，必须先等设置回读
+      await waitForSettingsHydrated()
+      if (cancelled) return
+
+      const record = await loadSession()
+      if (cancelled) return
+      if (record === null) {
+        hydratedRef.current = true
+        setHydrated(true)
+        return
+      }
+
+      if (useSettingsStore.getState().settings.sessionRestoreAuto) {
+        await applyRecord(record)
+        if (cancelled) return
+        hydratedRef.current = true
+        setHydrated(true)
+        return
+      }
+
+      // 有记录但未开启自动恢复：不碰 store，等用户显式作答
+      recordRef.current = record
+      setPendingRestore({
+        savedAt: record.savedAt,
+        lineCount: record.document.lines.length,
+        logCount: record.log.entries.length,
+      })
     })()
     return () => {
       cancelled = true
     }
-  }, [adapters])
+  }, [applyRecord])
+
+  /** 用户点「恢复」：装回记录并交棒给自动保存。 */
+  const restoreSession = useCallback(async (): Promise<void> => {
+    const record = recordRef.current
+    if (record === null) return
+    recordRef.current = null
+    await applyRecord(record)
+    hydratedRef.current = true
+    setPendingRestore(null)
+    setHydrated(true)
+  }, [applyRecord])
+
+  /** 用户点「重新开始」：清掉库里的记录，留在初始文档，等首次编辑再写库。 */
+  const discardSession = useCallback(async (): Promise<void> => {
+    recordRef.current = null
+    await clearSession()
+    savingEnabledRef.current = false
+    hydratedRef.current = true
+    setPendingRestore(null)
+    setHydrated(true)
+  }, [])
 
   // 变更订阅：文档版本 / 日志条数 / 设置 / 音频资产
   useEffect(() => {
     const scheduleSave = (): void => {
-      if (!hydratedRef.current) return
+      if (!hydratedRef.current || !savingEnabledRef.current) return
       if (timerRef.current !== null) window.clearTimeout(timerRef.current)
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null
@@ -186,22 +250,27 @@ export function useSessionPersistence(): { hydrated: boolean } {
         state.document.version !== prev.document.version ||
         state.log.entries.length !== prev.log.entries.length
       ) {
+        savingEnabledRef.current = true
         scheduleSave()
       }
       const audioId = state.audioAsset?.id ?? null
       if (audioId !== (prev.audioAsset?.id ?? null)) {
         if (!hydratedRef.current) return
+        savingEnabledRef.current = true
         void writeAudioBlob(state.audioAsset)
         scheduleSave()
       }
     })
 
     const unsubscribeSettings = useSettingsStore.subscribe((state, prev) => {
-      if (state.settings !== prev.settings) scheduleSave()
+      if (state.settings !== prev.settings) {
+        savingEnabledRef.current = true
+        scheduleSave()
+      }
     })
 
     const flush = (): void => {
-      if (!hydratedRef.current) return
+      if (!hydratedRef.current || !savingEnabledRef.current) return
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current)
         timerRef.current = null
@@ -227,5 +296,5 @@ export function useSessionPersistence(): { hydrated: boolean } {
     }
   }, [])
 
-  return { hydrated }
+  return { hydrated, pendingRestore, restoreSession, discardSession }
 }

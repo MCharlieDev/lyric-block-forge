@@ -58,6 +58,31 @@ async function waitFor(cdp, expression, timeoutMs = 5000) {
   return null
 }
 
+/** 等启动恢复弹窗出现，并点指定按钮：'ok' = 恢复，'cancel' = 重新开始。 */
+async function answerRestore(cdp, which, timeoutMs = 8000) {
+  const clicked = await waitFor(
+    cdp,
+    `(function () {
+      var el = document.querySelector('[data-confirm-dialog]')
+      if (!el || el.getAttribute('aria-label') !== '恢复上次的工程？') return null
+      var btn = el.querySelector('[data-confirm-${which}]')
+      if (!btn) return null
+      btn.click()
+      return true
+    })()`,
+    timeoutMs,
+  )
+  if (!clicked) {
+    const idb = await readSessionSummary(cdp)
+    const auto = await ev(cdp, '__lrc.settings().sessionRestoreAuto')
+    const dialogs = await ev(
+      cdp,
+      `Array.prototype.map.call(document.querySelectorAll('[data-confirm-dialog]'), function (el) { return el.getAttribute('aria-label') })`,
+    )
+    throw new Error(`启动恢复弹窗未出现（idb=${J(idb)} auto=${J(auto)} dialogs=${J(dialogs)}）`)
+  }
+}
+
 // SA. 会话持久化
 export default async function testSA(cdp, checks) {
   const ids = await ev(cdp, '__lrc.ids()')
@@ -81,6 +106,7 @@ export default async function testSA(cdp, checks) {
 
   // ---- SA.b 刷新恢复：行数 / 首行时间 / 日志 / 选择 ----
   await reload(cdp)
+  await answerRestore(cdp, 'ok')
   const restored = await waitFor(
     cdp,
     `(__lrc.logLen() === ${memory.logLen} && __lrc.times(${J(id0)})[0] === ${memory.time})
@@ -109,6 +135,7 @@ export default async function testSA(cdp, checks) {
       `__lrc.state().audioAsset ? { id: __lrc.state().audioAsset.id, duration: __lrc.state().audioAsset.durationMs } : null`,
     )
     await reload(cdp)
+    await answerRestore(cdp, 'ok')
     await waitAudioReady(cdp)
   } catch (error) {
     assert(checks, 'SA.c 音频恢复：导入 / 刷新后音频可用', false, String(error))
@@ -149,6 +176,7 @@ export default async function testSA(cdp, checks) {
   )
   await sleep(200)
   await reload(cdp)
+  await answerRestore(cdp, 'ok')
   const flushed = await waitFor(
     cdp,
     `(__lrc.times(${J(id0)})[0] === ${timeAfter}) ? __lrc.times(${J(id0)}) : null`,
@@ -164,6 +192,7 @@ export default async function testSA(cdp, checks) {
   await ev(cdp, `__lrc.updateSettings({ timestampPrecisionMs: 10 })`)
   await sleep(950)
   await reload(cdp)
+  await answerRestore(cdp, 'ok')
   const precision = await waitFor(cdp, `(__lrc.settings().timestampPrecisionMs === 10) ? 10 : null`)
   assert(
     checks,
@@ -172,8 +201,79 @@ export default async function testSA(cdp, checks) {
     `got=${J(precision)}`,
   )
 
-  // 收尾：把精度恢复默认。设置经 localStorage 跨 run 残留（本组常被单跑），
-  // 不恢复会让下一轮 X 组「默认 timestampPrecisionMs=1」读到 10。
-  await ev(cdp, `__lrc.updateSettings({ timestampPrecisionMs: 1 })`)
+  // ---- SA.f 重新开始：清掉会话，回到初始文档；再次刷新不再询问 ----
+  await reload(cdp)
+  await answerRestore(cdp, 'cancel')
+  const discarded = await waitFor(
+    cdp,
+    `(__lrc.state().audioAsset === null && __lrc.ids().length === ${lineCount})
+      ? { lines: __lrc.ids().length, audio: __lrc.state().audioAsset }
+      : null`,
+    8000,
+  )
+  const idbAfterDiscard = await readSessionSummary(cdp)
+  await reload(cdp)
+  await sleep(1200)
+  const dialogAfterF = await ev(
+    cdp,
+    `document.querySelector('[data-confirm-dialog]') ? true : null`,
+  )
+  const linesAfterF = await ev(cdp, '__lrc.ids().length')
+  assert(
+    checks,
+    'SA.f 重新开始：清掉会话回到初始文档，再次刷新不再询问',
+    discarded !== null &&
+      idbAfterDiscard === null &&
+      dialogAfterF === null &&
+      linesAfterF === lineCount,
+    `discard=${J(discarded)} idb=${J(idbAfterDiscard)} dialog=${J(dialogAfterF)} lines=${linesAfterF} want=${lineCount}`,
+  )
+
+  // ---- SA.g 勾选「以后自动恢复」：确认后写设置，再刷新静默恢复 ----
+  // 「重新开始」后的页面是重新生成的 demo 文档，行 id 已变，必须重新取
+  const idG = (await ev(cdp, '__lrc.ids()'))[0]
+  await ev(cdp, `__lrc.store.getState().stampLine(${J(idG)}, 34560)`)
+  const timeG = (await ev(cdp, `__lrc.times(${J(idG)})`))[0]
+  const logG = await ev(cdp, '__lrc.logLen()')
+  await sleep(950)
+
+  await reload(cdp)
+  const checkedG = await waitFor(
+    cdp,
+    `(function () {
+      var box = document.querySelector('[data-confirm-dialog] [data-confirm-dont-ask]')
+      if (!box) return null
+      if (!box.checked) box.click()
+      return box.checked ? true : null
+    })()`,
+    8000,
+  )
+  await answerRestore(cdp, 'ok')
+  const autoRestored = await waitFor(
+    cdp,
+    `(__lrc.settings().sessionRestoreAuto === true && __lrc.logLen() === ${logG} && __lrc.times(${J(idG)})[0] === ${timeG})
+      ? { lines: __lrc.ids().length, time: __lrc.times(${J(idG)})[0], logLen: __lrc.logLen(), auto: __lrc.settings().sessionRestoreAuto }
+      : null`,
+    8000,
+  )
+
+  await reload(cdp)
+  const silent = await waitFor(
+    cdp,
+    `(document.querySelector('[data-confirm-dialog]') === null && __lrc.logLen() === ${logG} && __lrc.times(${J(idG)})[0] === ${timeG})
+      ? { lines: __lrc.ids().length, logLen: __lrc.logLen() }
+      : null`,
+    8000,
+  )
+  assert(
+    checks,
+    'SA.g 勾选「以后自动恢复」：确认后写设置，再次刷新静默恢复且不询问',
+    checkedG === true && autoRestored !== null && silent !== null && silent.lines === lineCount,
+    `checked=${J(checkedG)} auto=${J(autoRestored)} silent=${J(silent)} want=${lineCount}/${timeG}/${logG}`,
+  )
+
+  // 收尾：把精度与启动开关恢复默认。设置经 localStorage 跨 run 残留（本组常被单跑），
+  // 不恢复会让下一轮 X 组「默认 timestampPrecisionMs=1」读到 10，或让本轮 SA.b 直接静默恢复。
+  await ev(cdp, `__lrc.updateSettings({ timestampPrecisionMs: 1, sessionRestoreAuto: false })`)
   await sleep(150)
 }

@@ -18,6 +18,13 @@ export interface ConfirmDialogProps {
   dontAskLabel?: string
   /** 点确认且已勾选时回调（值为 true）；取消不触发 */
   onDontAsk?: (checked: boolean) => void
+  /**
+   * Esc 是否等同于「取消」，默认 `true`。
+   *
+   * 传 `false` 时 Esc 只吞掉事件、不关闭弹窗——用于必须由用户显式作答的模态
+   * （如启动恢复询问）。
+   */
+  closeOnEscape?: boolean
 }
 
 /**
@@ -38,6 +45,7 @@ export function ConfirmDialog({
   onCancel,
   dontAskLabel,
   onDontAsk,
+  closeOnEscape = true,
 }: ConfirmDialogProps) {
   const cancelRef = useRef<HTMLButtonElement>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
@@ -56,12 +64,14 @@ export function ConfirmDialog({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      // 必须显式作答的模态：吞掉 Esc，不让它关闭弹窗或穿透到下层
       event.stopPropagation()
+      if (!closeOnEscape) return
       onCancel()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [onCancel])
+  }, [onCancel, closeOnEscape])
 
   return createPortal(
     <div className="fixed inset-0 z-[45] flex items-center justify-center bg-black/40 p-4">

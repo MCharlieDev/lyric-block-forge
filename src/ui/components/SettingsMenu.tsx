@@ -172,7 +172,7 @@ const SECTIONS: SettingsSection[] = [
       {
         id: 'closeDialogOnBackdropClick',
         label: '点击遮罩关闭行操作弹窗',
-        keywords: '遮罩 弹窗 关闭 侧栏 位置 活动栏',
+        keywords: '遮罩 弹窗 关闭 侧栏 位置 活动栏 启动 恢复 自动 询问',
         control: ({ settings, update }) => (
           <div className="flex flex-col gap-1">
             <label className={checkboxRowClass}>
@@ -195,6 +195,17 @@ const SECTIONS: SettingsSection[] = [
               />
               点击遮罩关闭前缀规则弹窗
             </label>
+            <label className={checkboxRowClass}>
+              <input
+                type="checkbox"
+                data-session-restore-auto
+                checked={settings.sessionRestoreAuto}
+                onChange={(event) => update({ sessionRestoreAuto: event.target.checked })}
+                className="accent-accent"
+              />
+              启动时自动恢复上次工程
+            </label>
+            <p className="ml-5 text-[10px] text-neutral-500">关闭时每次启动询问是否恢复</p>
             <label className={`${labelClass} mt-1`}>
               侧栏位置
               <select

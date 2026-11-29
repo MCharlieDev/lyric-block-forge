@@ -48,7 +48,7 @@ export function App() { // dsh-skip-func-length
   useEditorHotkeys()
   useDialogFocusTrap()
   // 启动恢复 + 变更自动保存；恢复未完成时组件照常渲染（保存器在内部保持沉默）
-  useSessionPersistence()
+  const { pendingRestore, restoreSession, discardSession } = useSessionPersistence()
   const doc = useEditorStore((state) => state.document)
   const replay = useEditorStore((state) => state.replay)
   // 顶栏行数与导出都必须以"可见行"为准：被删除的行不该出现在计数与导出文件里
@@ -282,6 +282,23 @@ export function App() { // dsh-skip-func-length
         onClose={() => setManualInputOpen(false)}
         onConfirm={handleManualImport}
       />
+
+      {/* 启动时库里有记录：先问一句恢复还是重新开始，Esc 不作答 */}
+      {pendingRestore !== null ? (
+        <ConfirmDialog
+          title="恢复上次的工程？"
+          description={`${new Date(pendingRestore.savedAt).toLocaleString('zh-CN')} 的工程，共 ${pendingRestore.lineCount} 行歌词、${pendingRestore.logCount} 条操作记录。恢复后可接着改；选择「重新开始」会丢弃它。`}
+          confirmLabel="恢复"
+          cancelLabel="重新开始"
+          dontAskLabel="以后自动恢复，不再询问"
+          closeOnEscape={false}
+          onConfirm={() => void restoreSession()}
+          onDontAsk={(checked) => {
+            if (checked) useSettingsStore.getState().update({ sessionRestoreAuto: true })
+          }}
+          onCancel={() => void discardSession()}
+        />
+      ) : null}
 
       {/* 工程文件导入会整体替换当前工程，先确认再执行 */}
       {pendingProjectFile !== null ? (

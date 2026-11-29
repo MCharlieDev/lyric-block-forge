@@ -106,6 +106,13 @@ export interface AppSettings {
   /** 清空行级时间前是否弹窗确认；false = 仅 toast 提示 */
   confirmClearLineTime: boolean
   /**
+   * 启动时是否静默恢复上次工程。
+   *
+   * 默认 `false`：库里有记录时先弹窗询问「恢复 / 重新开始」；
+   * 勾选「以后自动恢复，不再询问」后写为 `true`，可在设置面板改回。
+   */
+  sessionRestoreAuto: boolean
+  /**
    * 视口跟随的恢复方式。
    *
    * - `snap`：手动平移、拖歌词块松手后，下一拍把视口拉回播放头（默认）。
@@ -199,6 +206,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   confirmMajorChange: true,
   confirmTextChange: true,
   confirmClearLineTime: true,
+  sessionRestoreAuto: false,
   followResumeMode: 'snap',
   pauseAudioOnPan: true,
   pauseAudioOnSeek: true,
@@ -272,6 +280,10 @@ function normalizeSettings(stored: unknown): AppSettings {
       typeof record.confirmClearLineTime === 'boolean'
         ? record.confirmClearLineTime
         : DEFAULT_SETTINGS.confirmClearLineTime,
+    sessionRestoreAuto:
+      typeof record.sessionRestoreAuto === 'boolean'
+        ? record.sessionRestoreAuto
+        : DEFAULT_SETTINGS.sessionRestoreAuto,
     followResumeMode:
       record.followResumeMode === 'snap' || record.followResumeMode === 'pause'
         ? record.followResumeMode
