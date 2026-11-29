@@ -87,9 +87,9 @@ function toolbarInset(): number {
 /**
  * 实测面板几何 + 时间轴卡片底边，返回新的几何与档位。
  *
- * 面板是 `fixed` + `bottom: inset` + `h-[80vh]`，位移 0 时的基准顶可直接由
- * 「可用屏高 − 面板高」推出。刻意不用 `rect.top` 测量：`inset` 是 state，
- * 测量发生时 DOM 可能还停在旧值上（layout effect 内 setState 尚未重渲染）。
+ * 面板挂在槽位内（`absolute bottom-0` + `h-[80vh]`），槽位底边压在工具栏顶边上，
+ * 位移 0 时的基准顶可直接由「可用屏高 − 面板高」推出。刻意不用 `rect.top` 测量：
+ * `inset` 是 state，测量发生时 DOM 可能还停在旧值上（layout effect 内 setState 尚未重渲染）。
  * 屏幕高度基准同样扣掉 `inset`，档位才会落在工具栏上方的可用区域内。
  */
 function measureSheet(
@@ -193,9 +193,9 @@ export function BottomSheet({
     // 位移要在「按下时的档位」上累加，否则从吸附位继续拖会突然跳回顶部
     const offsetY = Math.max(0, startOffsetRef.current + event.clientY - startYRef.current)
     const { height } = geometryRef.current
-    // 可见高度 = 面板高度 - 位移；不足 10vh 视为「拖没了」，直接关闭
+    // 可见高度 = 面板高度 - 位移；不足可用区（屏高 − 工具栏让位）的 10% 视为「拖没了」，直接关闭
     const visibleHeight = height - offsetY
-    if (visibleHeight < window.innerHeight * CLOSE_VISIBLE_RATIO) {
+    if (visibleHeight < (window.innerHeight - bottomInset) * CLOSE_VISIBLE_RATIO) {
       applyDrag(0)
       onClose()
       return
@@ -204,44 +204,52 @@ export function BottomSheet({
   }
 
   return createPortal(
+    // 槽位：底边压在工具栏顶边上，`overflow-hidden` 把下滑超出可用区的部分裁掉，
+    // 面板因此沿工具栏上沿消失，而不是穿进工具栏与屏幕底。
+    // 槽位本身 `pointer-events-none`，不拦截上方时间轴 / 波形的点击；只有面板自己接收事件。
     <div
-      ref={panelRef}
-      data-sheet-panel
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-x-0 z-50 flex h-[80vh] flex-col rounded-t-2xl bg-panel"
-      style={{
-        bottom: bottomInset,
-        transform: `translateY(${dragY}px)`,
-        transition: dragging ? 'none' : 'transform 200ms ease-out',
-      }}
+      data-sheet-slot
+      className="pointer-events-none fixed inset-x-0 top-0 z-50 overflow-hidden"
+      style={{ bottom: bottomInset }}
     >
-      <div className="relative shrink-0">
-        <div
-          data-sheet-handle
-          className="flex cursor-grab touch-none justify-center py-3 active:cursor-grabbing"
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-        >
-          <div className="h-1.5 w-12 rounded-full bg-neutral-600" />
-        </div>
-        {/* 没有遮罩后，必须提供一个显式的收起入口；放在把手外层，避免拖拽冒泡 */}
-        <button
-          type="button"
-          data-sheet-collapse
-          onClick={onClose}
-          className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-neutral-500 hover:text-neutral-300"
-        >
-          收起 ▾
-        </button>
-      </div>
       <div
-        data-sheet-body
-        className={fill ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto p-4'}
+        ref={panelRef}
+        data-sheet-panel
+        role="dialog"
+        aria-modal="true"
+        className="pointer-events-auto absolute inset-x-0 bottom-0 flex h-[80vh] flex-col rounded-t-2xl bg-panel"
+        style={{
+          transform: `translateY(${dragY}px)`,
+          transition: dragging ? 'none' : 'transform 200ms ease-out',
+        }}
       >
-        {children}
+        <div className="relative shrink-0">
+          <div
+            data-sheet-handle
+            className="flex cursor-grab touch-none justify-center py-3 active:cursor-grabbing"
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+          >
+            <div className="h-1.5 w-12 rounded-full bg-neutral-600" />
+          </div>
+          {/* 没有遮罩后，必须提供一个显式的收起入口；放在把手外层，避免拖拽冒泡 */}
+          <button
+            type="button"
+            data-sheet-collapse
+            onClick={onClose}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-neutral-500 hover:text-neutral-300"
+          >
+            收起 ▾
+          </button>
+        </div>
+        <div
+          data-sheet-body
+          className={fill ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto p-4'}
+        >
+          {children}
+        </div>
       </div>
     </div>,
     document.body,

@@ -4232,6 +4232,62 @@ async function testBI(cdp, checks) {
     lastE2 !== null && lastE2.kind === 'word-timestamp' && wordsE[0] === 15500,
     JSON.stringify({ kind: lastE2 && lastE2.kind, wordsE }),
   )
+
+  // ---------- BI.f：歌词列表点行 → 字级游标落到该行首字 / 无字级行清空游标 ----------
+  // 强制桌面视口：窄屏布局下歌词列表面板被收起，行本身不可见
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(200)
+  const visibleIds = await ev(cdp, '__lrc.visibleIds()')
+  /** 读某一可见行文本热区的中心点（行根无 data 属性，只能按可见行下标定位）。 */
+  const rowPoint = async (lineId) => {
+    const index = visibleIds.indexOf(lineId)
+    return ev(
+      cdp,
+      `(function(){
+        var heads = [].slice.call(document.querySelectorAll('h2'));
+        var head = null;
+        for (var i = 0; i < heads.length; i++) {
+          if ((heads[i].textContent || '').trim() === '歌词块') { head = heads[i]; break; }
+        }
+        if (head === null) return null;
+        var panel = head.closest('header').parentElement;
+        var rows = [].slice.call(panel.querySelectorAll('li [role="button"]'));
+        var el = rows[${index}];
+        if (el === undefined) return null;
+        var r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`,
+    )
+  }
+  const clickRow = async (lineId) => {
+    const point = await rowPoint(lineId)
+    if (point === null) return null
+    await mouse(cdp, 'mousePressed', point.x, point.y, { buttons: 1 })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', point.x, point.y, { buttons: 0 })
+    await sleep(80)
+    return point
+  }
+
+  // l0 有字级时间戳：点行后游标落到首字
+  const pointF0 = await clickRow(l0)
+  const cursorF0 = await ev(cdp, '__lrc.wordCursor()')
+  assert(
+    checks,
+    'BI.f 点有字级行 → 游标落到该行首字',
+    pointF0 !== null && cursorF0 !== null && cursorF0.lineId === l0 && cursorF0.wordIndex === 0,
+    JSON.stringify({ pointF0, cursorF0 }),
+  )
+
+  // l1 无字级时间戳：点行后游标清空，不留上一行的幽灵字游标
+  const pointF1 = await clickRow(l1)
+  const cursorF1 = await ev(cdp, '__lrc.wordCursor()')
+  assert(
+    checks,
+    'BI.f 点无字级行 → 字级游标清空',
+    pointF1 !== null && cursorF1 === null,
+    JSON.stringify({ pointF1, cursorF1 }),
+  )
 }
 
 /**
@@ -6522,6 +6578,130 @@ async function testBV(cdp, checks) {
         switched.opPanel === true &&
         switched.sheets === 1,
       J({ firstTop, closedByButton, reopenedTop, switched }),
+    )
+
+    // BV.j / BV.k：槽位裁切 —— 下滑超出可用区的部分被槽位裁掉，可见底边永不越过工具栏顶边
+    const readSheetGeo = async () =>
+      ev(
+        cdp,
+        `(function(){
+          var panel = document.querySelector('[data-sheet-panel]');
+          var slot = document.querySelector('[data-sheet-slot]');
+          var bar = document.querySelector('[data-mobile-toolbar]');
+          var handle = document.querySelector('[data-sheet-handle]');
+          if (panel === null || slot === null || bar === null) return null;
+          var pr = panel.getBoundingClientRect();
+          var sr = slot.getBoundingClientRect();
+          var tr = bar.getBoundingClientRect();
+          var hr = handle === null ? null : handle.getBoundingClientRect();
+          var visibleTop = Math.max(pr.top, sr.top);
+          var visibleBottom = Math.min(pr.bottom, sr.bottom);
+          return {
+            panelTop: pr.top,
+            panelBottom: pr.bottom,
+            slotTop: sr.top,
+            slotBottom: sr.bottom,
+            toolbarTop: tr.top,
+            toolbarBottom: tr.bottom,
+            visibleBottom: visibleBottom,
+            visibleHeight: Math.max(0, visibleBottom - visibleTop),
+            handleBottom: hr === null ? null : hr.bottom,
+            handleVisibleBottom: hr === null ? null : Math.min(hr.bottom, sr.bottom)
+          };
+        })()`,
+      )
+    const handleCenter = () =>
+      ev(
+        cdp,
+        `(function(){
+          var el = document.querySelector('[data-sheet-handle]');
+          if (el === null) return null;
+          var b = el.getBoundingClientRect();
+          return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
+        })()`,
+      )
+
+    // 从「操作」抽屉切回日志抽屉（defaultStop = full），取得全展开基准
+    await ev(
+      cdp,
+      `(function(){
+        var btn = document.querySelector('[data-sheet-collapse]');
+        if (btn !== null) btn.click();
+        return true;
+      })()`,
+    )
+    await sleep(250)
+    await clickToolbar('日志')
+    await sleep(350)
+
+    const stopSamples = []
+    stopSamples.push(await readSheetGeo()) // 全展开
+
+    // 手动拖到 200px 处并**按住采样**（松手会吸附，测不到中间位置）
+    const holdPoint = await handleCenter()
+    if (holdPoint !== null) {
+      await pressAt(cdp, holdPoint.x, holdPoint.y)
+      await sleep(30)
+      for (let i = 1; i <= 4; i += 1) {
+        await moveTo(cdp, holdPoint.x, holdPoint.y + (200 * i) / 4)
+        await sleep(25)
+      }
+      stopSamples.push(await readSheetGeo()) // 手动 200px
+      await releaseAt(cdp, holdPoint.x, holdPoint.y + 200)
+      await sleep(350)
+    }
+    stopSamples.push(await readSheetGeo()) // 松手吸附到卡片底边档（200 的最近档）
+    // mid ≈ 253、low ≈ 349，再拖 96 落到 30vh 档
+    await dragSheetDown(cdp, 96)
+    stopSamples.push(await readSheetGeo())
+
+    assert(
+      checks,
+      'BV.j 槽位裁切：全展开 / 手动 200px / 卡片底边档 / 30vh，面板可见底边 <= 工具栏顶边 +0.5，槽位底边 = 工具栏顶边',
+      stopSamples.length === 4 &&
+        stopSamples.every(
+          (s) =>
+            s !== null &&
+            s.visibleBottom <= s.toolbarTop + 0.5 &&
+            Math.abs(s.slotBottom - s.toolbarTop) <= 0.5,
+        ),
+      J(stopSamples),
+    )
+
+    // BV.k：从 30vh 档继续下滑到底：可见高度单调递减，把手可见底边始终 <= 工具栏顶边
+    const tailPoint = await handleCenter()
+    const heightSamples = []
+    const handleSamples = []
+    let lastTailGeo = null
+    if (tailPoint !== null) {
+      await pressAt(cdp, tailPoint.x, tailPoint.y)
+      await sleep(30)
+      for (let i = 1; i <= 4; i += 1) {
+        await moveTo(cdp, tailPoint.x, tailPoint.y + 40 * i)
+        await sleep(25)
+        const geo = await readSheetGeo()
+        if (geo !== null) {
+          lastTailGeo = geo
+          heightSamples.push(Math.round(geo.visibleHeight * 100) / 100)
+          handleSamples.push(geo.handleVisibleBottom)
+        }
+      }
+      await releaseAt(cdp, tailPoint.x, tailPoint.y + 160)
+      await sleep(350)
+    }
+    let monotonic = heightSamples.length === 4
+    for (let i = 1; i < heightSamples.length; i += 1) {
+      if (heightSamples[i] > heightSamples[i - 1] + 0.5) monotonic = false
+    }
+    assert(
+      checks,
+      'BV.k 拖到底：面板可见高度单调递减，把手可见底边 <= 工具栏顶边 +0.5',
+      monotonic &&
+        heightSamples[heightSamples.length - 1] < heightSamples[0] &&
+        lastTailGeo !== null &&
+        handleSamples.length === heightSamples.length &&
+        handleSamples.every((h) => h !== null && h <= lastTailGeo.toolbarTop + 0.5),
+      J({ heightSamples, handleSamples, toolbarTop: lastTailGeo && lastTailGeo.toolbarTop }),
     )
 
     // 收尾：收起抽屉，避免影响后续组
