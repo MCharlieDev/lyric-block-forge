@@ -6,7 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { getReplayedLineTimes, getReplayedWordTime, type LyricLine } from '@core'
+import { getReplayedLineTimes, getReplayedWordTime } from '@core'
 import {
   DEFAULT_BLOCK_MS,
   DRAG_MIN_DELTA_MS,
@@ -16,12 +16,11 @@ import {
   LYRIC_ROW_COUNT,
   LYRIC_ROW_HEIGHT_PX,
   LYRIC_TRACK_HEIGHT_PX,
-  SNAP_PX,
   WORD_CARD_PIXELS_PER_MS,
 } from './constants'
 import { LyricBlock, type SelectModifiers } from './LyricBlock'
-import { layoutWordChips, stackWordChipWidths, type BlockCardMode, type WordChipBox } from './blockLayout'
-import { deriveDisplayChips, type DisplayChip } from './displayChips'
+import { layoutWordChips, stackWordChipWidths, type WordChipBox } from './blockLayout'
+import { deriveDisplayChips } from './displayChips'
 import { layoutRows, type RowLayoutItem } from './rowLayout'
 import { measureLineWidths } from './textMeasure'
 import { formatMiniTime, formatTimecode } from '../utils/format'
@@ -35,158 +34,8 @@ import { useAdapters } from '../context/AdapterContext'
 import { useTimelineFrame, useTimelineSnapshot, type TimelineFrame } from './useTimelineViewport'
 import { useTimelineViewportContext } from './viewportContext'
 
-/** 一行的渲染数据。 */
-interface RowModel {
-  line: LyricLine
-  /** 行级时间戳（回放后） */
-  times: number[]
-  /** 字级时间戳（回放后），缺项为 `null` */
-  wordTimes: Array<number | null>
-  /** 字级 chip（同时间合并后的显示单元，供放大态使用） */
-  chips: DisplayChip[]
-  /** 块起点（毫秒） */
-  startMs: number
-  /** 块时长（毫秒） */
-  spanMs: number
-  /** 是否未打轴 */
-  isUntimed: boolean
-}
-
-/** 布局结果：在 {@link RowModel} 之上补出行号与像素区间。 */
-interface LaidOutRow {
-  row: RowModel
-  /** 落在第几行（0 / 1） */
-  rowIndex: number
-  /** 块左边缘（像素，轨道坐标） */
-  startPx: number
-  /** 块宽（像素） */
-  widthPx: number
-  /** 块右边缘（像素，轨道坐标） */
-  endPx: number
-  /** 是否与同排前一块有像素交叠（几何真值，非 `layoutBlock.overlapsNext`） */
-  overlapsPrev: boolean
-  /** 卡片形态（放大态为 `word`） */
-  mode: BlockCardMode
-  /** 字级 chip 的块内绝对坐标（仅 `word` 模式有值） */
-  wordChips: WordChipBox[] | null
-  /** 是否降级为极窄的菱形关键帧 */
-  isDegraded: boolean
-}
-
-/** 在升序数组里找第一个严格大于 `value` 的元素，找不到返回 `null`。 */
-function nextGreater(sorted: number[], value: number): number | null {
-  let low = 0
-  let high = sorted.length
-  while (low < high) {
-    const mid = (low + high) >> 1
-    if (sorted[mid] <= value) low = mid + 1
-    else high = mid
-  }
-  return low < sorted.length ? sorted[low] : null
-}
-
-/** 一次吸附的结果。 */
-interface SnapResult {
-  /** 贴齐后的像素位移（未命中时即原始位移）。 */
-  offsetPx: number
-  /** 命中的目标时间（毫秒）；未命中为 `null`。 */
-  snappedMs: number | null
-}
-
-/**
- * 把原始位移吸附到最近的候选时间上（与既有单块拖动同口径）。
- *
- * 判定在"块的起点时间"上做：候选起点 = 起点 + 位移换算的时间，
- * 取距离最近且不超过 {@link SNAP_PX} 换算出的毫秒数的候选；
- * 命中则返回贴到该候选所需的像素偏移与命中的目标时间，未命中原样返回原始位移。
- */
-function snapOffsetPx(
-  rawPx: number,
-  startMs: number,
-  targetsMs: readonly number[],
-  pixelsPerMs: number,
-): SnapResult {
-  if (targetsMs.length === 0 || pixelsPerMs <= 0) return { offsetPx: rawPx, snappedMs: null }
-  const candidateStartMs = startMs + rawPx / pixelsPerMs
-  const thresholdMs = SNAP_PX / pixelsPerMs
-  let bestMs: number | null = null
-  let bestDistanceMs = Number.POSITIVE_INFINITY
-  for (const target of targetsMs) {
-    const distanceMs = Math.abs(target - candidateStartMs)
-    if (distanceMs < bestDistanceMs) {
-      bestDistanceMs = distanceMs
-      bestMs = target
-    }
-  }
-  if (bestMs === null || bestDistanceMs > thresholdMs) return { offsetPx: rawPx, snappedMs: null }
-  return { offsetPx: (bestMs - startMs) * pixelsPerMs, snappedMs: bestMs }
-}
-
-/** 一次按下会落入的五种分派模式。 */
-type DragMode =
-  /** 带修饰键的点击：不拖动，松手时按点选语义派发（Ctrl / Shift 由上层分派） */
-  | 'click'
-  /** 多选但被按块未打轴：不允许拖动，只记「已拖动」以便松手时区分点击 */
-  | 'blocked'
-  /** 单块拖动：已打轴走平移，未打轴走打轴 */
-  | 'single'
-  /** 多选拖动：参与集（≥2 行）一起平移 */
-  | 'multi'
-  /** 字级拖动：只平移被按字卡（必要时由数据层联动行头） */
-  | 'word'
-  /** 行首拖动（推土机）：拖动中只改行首，松手推平被越过的字卡 */
-  | 'line-start'
-
-/** 一次按下的过程状态。整个过程不触发渲染，故放在 ref 里。 */
-interface DragSession {
-  pointerId: number
-  /** 被按下的行 ID */
-  pressedLineId: string
-  /** 按下时的指针横坐标 */
-  startClientX: number
-  /** 分派模式 */
-  mode: DragMode
-  /** 是否已越过 {@link DRAG_THRESHOLD_PX} */
-  dragging: boolean
-  /** 按下时捕获的修饰键（`click` 模式派发用） */
-  modifiers: SelectModifiers
-  /** 吸附基准起点（被按块的起点毫秒） */
-  pressedStartMs: number
-  /** 被按块是否未打轴（`single` 模式决定落 stampLine 还是 offset） */
-  pressedIsUntimed: boolean
-  /** 本次要一起位移的行（`multi` 为参与集，`single` 为单块） */
-  moveLineIds: string[]
-  /** 吸附时排除的时间值（参与集自身的全部时间戳，避免"拖到自己上"恒命中） */
-  excludeTimesMs: number[]
-  /** 参与集在渲染窗口内的块节点（窗口外的成员不渲染，提交后由回放结果补齐） */
-  nodes: Map<string, HTMLElement>
-  /** not-allowed 提示元素（`blocked` 模式） */
-  blockedEl: HTMLElement | null
-  /** 本会话是否已挂起跟随（按块即挂起，松手 / 取消时按设置恢复） */
-  followSuspended: boolean
-  /** 字级拖动：所属行 ID（`word` 模式） */
-  wordLineId?: string
-  /** 字级拖动：被拖字卡覆盖的字下标（`word` 模式） */
-  wordIndices?: number[]
-  /** 字级拖动：被按下的字卡节点，位移直接写它的 inline style（`word` 模式） */
-  wordChipEl?: HTMLElement
-  /** 行首拖动：按下时的块宽（像素），拖动中宽度 = 该值 - dx */
-  pressedWidthPx?: number
-  /** 行首拖动：块根原 inline 几何（命令式改写前捕获，撤销时原样还原） */
-  lineStartOrigin?: { left: string; width: string }
-  /** 行首拖动：内层 word 容器，反向 transform 让字卡在屏上不动 */
-  lineStartInner?: HTMLElement | null
-}
-
-/** 待确认的一次「重大改变」（多选拖动）：块保留临时位移停在吸附落点，等用户裁决。 */
-interface PendingMajorChange {
-  /** 本次拖动会话（确认 / 取消都还要用它的 nodes 与 moveLineIds） */
-  session: DragSession
-  /** 本次位移量（毫秒） */
-  deltaMs: number
-  /** 受影响行（行号 + 文本），供确认框展示 */
-  lines: MajorChangeLine[]
-}
+import { nextGreater, snapOffsetPx, type SnapResult } from './trackSnap'
+import type { DragMode, DragSession, LaidOutRow, PendingMajorChange, RowModel } from './trackTypes'
 
 /**
  * 歌词块轨道（架构文档 §6.1 第三层）。
