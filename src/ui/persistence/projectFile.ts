@@ -72,7 +72,10 @@ export function parseProjectFile(text: string): ProjectFileParseResult {
   if (record.kind !== PROJECT_KIND) {
     return { ok: false, error: '不是本编辑器的工程文件' }
   }
-  const version = typeof record.formatVersion === 'number' ? record.formatVersion : 0
+  const version = typeof record.formatVersion === 'number' ? record.formatVersion : NaN
+  if (!Number.isFinite(version) || version < 1) {
+    return { ok: false, error: '工程文件内容不完整' }
+  }
   if (version > PROJECT_FILE_VERSION) {
     return {
       ok: false,

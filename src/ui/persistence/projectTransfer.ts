@@ -146,7 +146,8 @@ export async function importProjectFile(
       console.warn('[project] 音频解码失败，导入已取消', error)
       return { ok: false, message: '工程文件里的音频无法读取，导入已取消' }
     }
-  } else if (document.audioRef !== null) {
+  } else {
+    // 无条件卸载：导入不含音频的工程时，引擎里可能还残留上一首歌的缓冲
     void adapters.audio.unload()
   }
 

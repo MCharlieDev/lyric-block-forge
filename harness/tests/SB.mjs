@@ -303,4 +303,45 @@ export default async function testSB(cdp, checks) {
       peaks.indexOf('ok:') === 0,
     `before=${J(durationBefore)} after=${J(assetAfter)} peaks=${J(peaks)}`,
   )
+
+  // ---- SB.f 有音频时导入不含音频工程：store 与波形区都回到未加载 ----
+  const fileF = writeProject('sb-f.lrcproj', textA)
+  await setProjectInput(cdp, fileF)
+  await confirmProjectImport(cdp)
+  const stateF = await waitFor(
+    cdp,
+    `(__lrc.state().audioAsset === null && document.querySelector('[data-wave-empty]'))
+      ? { audio: null, waveEmpty: true }
+      : null`,
+    8000,
+  )
+  assert(
+    checks,
+    'SB.f 导入不含音频工程：store 音频清空、波形区回到未加载状态',
+    stateF !== null,
+    `got=${J(stateF)}`,
+  )
+
+  // ---- SB.g 缺少 formatVersion：按内容不完整拒绝，当前文档不变 ----
+  const docG = JSON.parse(textA)
+  delete docG.formatVersion
+  const fileG = writeProject('sb-g.lrcproj', JSON.stringify(docG))
+  const countBeforeG = await ev(cdp, '__lrc.ids().length')
+  await setProjectInput(cdp, fileG)
+  await confirmProjectImport(cdp)
+  const toastG = await waitFor(
+    cdp,
+    `(function () {
+      var el = document.querySelector('[role="status"]')
+      return el && el.textContent && el.textContent.indexOf('内容不完整') >= 0 ? el.textContent : null
+    })()`,
+    8000,
+  )
+  const countAfterG = await ev(cdp, '__lrc.ids().length')
+  assert(
+    checks,
+    'SB.g 缺少 formatVersion 的工程文件：按内容不完整拒绝，当前文档行数不变',
+    toastG !== null && countAfterG === countBeforeG,
+    `toast=${J(toastG)} before=${countBeforeG} after=${countAfterG}`,
+  )
 }
