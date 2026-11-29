@@ -7398,23 +7398,39 @@ async function main() {
   await ev(cdp, `localStorage.removeItem('lrc-editor:lrc-editor/settings')`)
 
   const all = []
+  const timings = []
+  let resetTotalMs = 0
+  let testTotalMs = 0
   for (const [id, title, fn] of TESTS) {
     if (only.length > 0 && !only.includes(id)) continue
     const checks = []
     console.log(`\n=== ${id}. ${title} ===`)
+    const startMs = performance.now()
+    let resetDoneMs = startMs
     try {
       await reset(cdp)
+      resetDoneMs = performance.now()
       await fn(cdp, checks)
     } catch (e) {
+      // reset 自身抛错时，把已耗时都算进 reset 段，test 段为 0
+      if (resetDoneMs === startMs) resetDoneMs = performance.now()
       assert(checks, `${id}.异常`, false, String((e && e.message) || e))
     }
+    const endMs = performance.now()
+    const resetMs = resetDoneMs - startMs
+    const testMs = endMs - resetDoneMs
+    resetTotalMs += resetMs
+    testTotalMs += testMs
+    timings.push({ id, ms: resetMs + testMs })
     for (const c of checks) {
       const tag = c.ok ? 'PASS' : 'FAIL'
       console.log(`  [${tag}] ${c.name}${c.detail ? '  :: ' + c.detail : ''}`)
       all.push(c)
     }
     const failed = checks.filter((c) => !c.ok).length
-    console.log(`  -- ${id}: ${checks.length - failed}/${checks.length} 通过`)
+    console.log(
+      `  -- ${id}: ${checks.length - failed}/${checks.length} 通过  reset ${(resetMs / 1000).toFixed(2)}s  test ${(testMs / 1000).toFixed(2)}s`,
+    )
   }
 
   const total = all.length
@@ -7425,6 +7441,15 @@ async function main() {
     console.log('\n失败明细:')
     for (const c of all) if (!c.ok) console.log(`  [FAIL] ${c.name}  :: ${c.detail}`)
   }
+  const runTotalMs = resetTotalMs + testTotalMs
+  console.log(
+    `总耗时 ${(runTotalMs / 1000).toFixed(2)}s（reset ${(resetTotalMs / 1000).toFixed(2)}s + test ${(testTotalMs / 1000).toFixed(2)}s）`,
+  )
+  console.log(`reset 总耗时占比 ${runTotalMs > 0 ? ((resetTotalMs / runTotalMs) * 100).toFixed(1) : '0.0'}%`)
+  const slowest = [...timings].sort((a, b) => b.ms - a.ms).slice(0, 8)
+  console.log(
+    `最慢 ${slowest.length} 组: ${slowest.map((t) => `${t.id} ${(t.ms / 1000).toFixed(2)}s`).join('  |  ')}`,
+  )
   process.exit(total - passed > 0 ? 1 : 0)
 }
 
