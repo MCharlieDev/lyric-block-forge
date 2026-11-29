@@ -548,6 +548,7 @@ export function LyricTrack() {
         dragging: false,
         modifiers,
         pressedStartMs: pressedLayout.row.startMs,
+        minStartMs: pressedLayout.row.startMs,
         pressedIsUntimed: false,
         moveLineIds: [pressedLineId],
         excludeTimesMs: pressedLayout.row.times,
@@ -578,6 +579,7 @@ export function LyricTrack() {
             dragging: false,
             modifiers,
             pressedStartMs: 0,
+            minStartMs: pressedLayout.row.wordTimes[chipIndices[0]] ?? Number.POSITIVE_INFINITY,
             pressedIsUntimed: false,
             moveLineIds: [pressedLineId],
             excludeTimesMs: [],
@@ -604,6 +606,7 @@ export function LyricTrack() {
         dragging: false,
         modifiers,
         pressedStartMs: 0,
+        minStartMs: Number.POSITIVE_INFINITY,
         pressedIsUntimed: false,
         moveLineIds: [pressedLineId],
         excludeTimesMs: [],
@@ -641,6 +644,12 @@ export function LyricTrack() {
     const moveLineIds = mode === 'multi' ? selected : [pressedLineId]
     const memberRows = rowsRef.current.filter((row) => moveLineIds.includes(row.line.id))
     const excludeTimesMs = memberRows.flatMap((row) => row.times)
+    // 整组最早时间：无时间的成员行忽略；全组都未打轴时保持无约束
+    let memberMinStartMs = Number.POSITIVE_INFINITY
+    for (const row of memberRows) {
+      const first = row.times[0]
+      if (first !== undefined) memberMinStartMs = Math.min(memberMinStartMs, first)
+    }
 
     // 按块即挂起跟随（无条件）：拖动期间视口不动，否则拖不准
     kernel.cancelFollowAnimation()
@@ -654,6 +663,7 @@ export function LyricTrack() {
       dragging: false,
       modifiers,
       pressedStartMs: pressedRow?.startMs ?? 0,
+      minStartMs: memberMinStartMs,
       pressedIsUntimed: pressedRow?.isUntimed ?? false,
       moveLineIds,
       excludeTimesMs,
@@ -676,7 +686,12 @@ export function LyricTrack() {
    * `dragPanPxRef` 补偿自动滚造成的视口位移，保证块始终跟着指针。
    */
   const applyDragMove = (session: DragSession, clientX: number): void => {
-    const rawPx = clientX - session.startClientX + dragPanPxRef.current
+    // 早于 0 点的位移一律夹住：块 / 字卡贴住 0 点，吸附也不会把落点拉到负数
+    const sessionMinDx = -session.minStartMs * snapshot.pixelsPerMs
+    const rawPx = Math.max(
+      clientX - session.startClientX + dragPanPxRef.current,
+      sessionMinDx,
+    )
     // 行首拖动：块左缘跟随指针、宽度反向补偿，内层 word 容器反向位移把字卡钉在屏上。
     // 位移夹到「时间 ≥ 0」的下界；几何与辅助线一律用吸附后的 offsetPx（预览 = 落点）。
     if (session.mode === 'line-start') {
@@ -825,8 +840,15 @@ export function LyricTrack() {
         }
         return
       }
-      const rawPx = event.clientX - session.startClientX
-      const deltaMs = Math.round(rawPx / snapshot.pixelsPerMs)
+      const rawPx = Math.max(
+        event.clientX - session.startClientX,
+        -session.minStartMs * snapshot.pixelsPerMs,
+      )
+      // 提交兜底再夹一次，防吸附 / 取整越过 0 点
+      const deltaMs = Math.max(
+        Math.round(rawPx / snapshot.pixelsPerMs),
+        -session.minStartMs,
+      )
       clearSessionStyles(session)
       if (
         Math.abs(deltaMs) >= DRAG_MIN_DELTA_MS &&
@@ -919,10 +941,22 @@ export function LyricTrack() {
       return
     }
 
-    const deltaMs = Math.round(offsetPx / snapshot.pixelsPerMs)
-    if (Math.abs(deltaMs) < DRAG_MIN_DELTA_MS) {
+    // 提交兜底再夹一次，防吸附 / 取整越过 0 点
+    const deltaMs = Math.max(
+      Math.round(offsetPx / snapshot.pixelsPerMs),
+      -session.minStartMs,
+    )
+    const clampedAtZero = deltaMs === 0 && session.minStartMs === 0
+    if (Math.abs(deltaMs) < DRAG_MIN_DELTA_MS && !clampedAtZero) {
       clearSessionStyles(session)
       endTimePreview(true)
+      return
+    }
+    if (clampedAtZero) {
+      // 已在 0 点仍走正常提交口径：块停在 0 不弹回（零位移由数据层自然吞掉）
+      clearSessionStyles(session)
+      endTimePreview(false)
+      moveLinesByOffset(session.moveLineIds, 0)
       return
     }
 

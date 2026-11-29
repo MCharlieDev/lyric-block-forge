@@ -1,5 +1,11 @@
 import type { AdapterContext } from '@adapters'
-import { createId, getReplayedWordTime, type AudioAsset, type LyricLine } from '@core'
+import {
+  createId,
+  getReplayedLineTimes,
+  getReplayedWordTime,
+  type AudioAsset,
+  type LyricLine,
+} from '@core'
 import { stageImportedAudioBlob } from '../persistence/sessionStore'
 import { lineIsMovable, selectVisibleLines, useEditorStore } from '../stores/editorStore'
 import { showToast } from '../stores/toastStore'
@@ -480,7 +486,22 @@ export function shiftSelectionLines(deltaMs: number): void {
     showToast('无法微调：所选行含未打轴行')
     return
   }
-  store.moveLinesByOffset(store.selection.lineIds, deltaMs)
+  let appliedDeltaMs = deltaMs
+  if (deltaMs < 0) {
+    // 往早处移动时裁掉越过 0 点的部分：最早行贴住 0 为止
+    let minStartMs = Number.POSITIVE_INFINITY
+    for (const id of store.selection.lineIds) {
+      for (const time of getReplayedLineTimes(store.replay, id)) {
+        if (time < minStartMs) minStartMs = time
+      }
+    }
+    appliedDeltaMs = Math.max(deltaMs, -minStartMs)
+    if (appliedDeltaMs === 0) {
+      showToast('所选行已在 0 点，无法再向前移动')
+      return
+    }
+  }
+  store.moveLinesByOffset(store.selection.lineIds, appliedDeltaMs)
 }
 
 /**

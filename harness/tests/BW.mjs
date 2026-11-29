@@ -3,6 +3,7 @@ import { J, ev, sleep } from '../lib/cdp.mjs'
 import { assert, mouse, reset } from '../lib/app.mjs'
 import { setupAudio } from '../lib/audio.mjs'
 import { setView, touch, touchEnd, touchMove, touchStart, viewGeom, viewStart } from '../lib/gestures.mjs'
+import { openLineSheet } from './_shared.mjs'
 
 // BW：移动端触屏手势（单指平移 / 滑条命中区 / 双指捏合 / 页面不缩放 / 桌面零变化）
 export default async function testBW(cdp, checks) {
@@ -426,6 +427,143 @@ export default async function testBW(cdp, checks) {
       'BW.o 拖块贴视口右边缘 300ms → 视口自动右移、仍处拖动态、松开正常提交',
       oStart1 > oStart0 + 0.5 && oDragging && oLog1 > oLog0 && oT1 > oT0,
       `startMs ${Math.round(oStart0)} -> ${Math.round(oStart1)}, dragging=${oDragging}, log ${oLog0} -> ${oLog1}, t ${oT0} -> ${oT1}`,
+    )
+
+    // BW.p：单块拖到远超 0 的左侧 → 提交后 times[0] === 0，块左缘停在时间 0 的 x
+    await reset(cdp)
+    const pIds = await ev(cdp, '__lrc.ids()')
+    const pId = pIds[0]
+    const pT0 = (await ev(cdp, `__lrc.times(${J(pId)})`))[0]
+    await setView(cdp, 0, 16000)
+    await sleep(80)
+    const pP = await ev(cdp, `__lrc.point(${J(pId)})`)
+    if (pP === null) throw new Error('no rect for ' + pId)
+    const pX = Math.round(pP.x)
+    const pY = Math.round(pP.y)
+    const pHit = await ev(cdp, `__lrc.elementAt(${pX}, ${pY})`)
+    if (pHit !== pId) throw new Error(`zero-drag miss: at (${pX},${pY}) hit=${pHit}`)
+    const pTrack = await ev(
+      cdp,
+      `(function(){var el=document.querySelector('[data-lyric-track]');if(!el)return null;var r=el.getBoundingClientRect();return {left:r.left,right:r.right}})()`,
+    )
+    if (pTrack === null) throw new Error('no [data-lyric-track]')
+    const pLeftX = Math.round(pTrack.left + 2)
+    const pLog0 = await ev(cdp, '__lrc.logLen()')
+    await mouse(cdp, 'mousePressed', pX, pY, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', pX + 12, pY, { buttons: 1, button: 'left' })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', pLeftX, pY, { buttons: 1, button: 'left' })
+    await sleep(30)
+    await mouse(cdp, 'mouseReleased', pLeftX, pY, { buttons: 0 })
+    await sleep(180)
+    const pT1 = (await ev(cdp, `__lrc.times(${J(pId)})`))[0]
+    const pLog1 = await ev(cdp, '__lrc.logLen()')
+    const pRect = await ev(cdp, `__lrc.rect(${J(pId)})`)
+    assert(
+      checks,
+      'BW.p 单块向左拖过 0 → 时间夹到 0、块左缘停在时间 0 的 x',
+      pT1 === 0 && pRect !== null && pRect.left >= pTrack.left - 2 && pLog1 > pLog0,
+      `t ${pT0} -> ${pT1}, rect.left ${pRect && pRect.left} vs track.left ${pTrack.left}, log ${pLog0} -> ${pLog1}`,
+    )
+
+    // BW.q：两块一起往左拖越界 → 最早块 = 0，间隔不变
+    await reset(cdp)
+    const qSettings0 = await ev(cdp, '__lrc.settings()')
+    await ev(cdp, '__lrc.updateSettings({ confirmMajorChange: false })')
+    const qIds = await ev(cdp, '__lrc.ids()')
+    const qA = qIds[0]
+    const qB = qIds[1]
+    const qTA = (await ev(cdp, `__lrc.times(${J(qA)})`))[0]
+    const qTB = (await ev(cdp, `__lrc.times(${J(qB)})`))[0]
+    const qGap0 = qTB - qTA
+    await ev(cdp, '__lrc.clearSel()')
+    await ev(cdp, `__lrc.clickLineCheckbox(${J(qA)})`)
+    await ev(cdp, `__lrc.clickLineCheckbox(${J(qB)})`)
+    await setView(cdp, 0, 16000)
+    await sleep(80)
+    const qP = await ev(cdp, `__lrc.point(${J(qA)})`)
+    if (qP === null) throw new Error('no rect for ' + qA)
+    const qX = Math.round(qP.x)
+    const qY = Math.round(qP.y)
+    const qHit = await ev(cdp, `__lrc.elementAt(${qX}, ${qY})`)
+    if (qHit !== qA) throw new Error(`multi zero-drag miss: at (${qX},${qY}) hit=${qHit}`)
+    const qTrack = await ev(
+      cdp,
+      `(function(){var el=document.querySelector('[data-lyric-track]');if(!el)return null;var r=el.getBoundingClientRect();return {left:r.left,right:r.right}})()`,
+    )
+    if (qTrack === null) throw new Error('no [data-lyric-track]')
+    const qLeftX = Math.round(qTrack.left + 2)
+    const qLog0 = await ev(cdp, '__lrc.logLen()')
+    await mouse(cdp, 'mousePressed', qX, qY, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', qX + 12, qY, { buttons: 1, button: 'left' })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', qLeftX, qY, { buttons: 1, button: 'left' })
+    await sleep(30)
+    await mouse(cdp, 'mouseReleased', qLeftX, qY, { buttons: 0 })
+    await sleep(180)
+    const qTA1 = (await ev(cdp, `__lrc.times(${J(qA)})`))[0]
+    const qTB1 = (await ev(cdp, `__lrc.times(${J(qB)})`))[0]
+    const qLog1 = await ev(cdp, '__lrc.logLen()')
+    await ev(
+      cdp,
+      `__lrc.updateSettings({ confirmMajorChange: ${qSettings0.confirmMajorChange} })`,
+    )
+    assert(
+      checks,
+      'BW.q 两块一起左拖越界 → 最早块 = 0、两块间隔不变',
+      qTA1 === 0 && qTB1 - qTA1 === qGap0 && qLog1 > qLog0,
+      `tA ${qTA} -> ${qTA1}, tB ${qTB} -> ${qTB1}, gap ${qGap0}, log ${qLog0} -> ${qLog1}`,
+    )
+
+    // BW.r：字卡往左拖越界 → 该字时间 = 0，行级时间不动
+    await reset(cdp)
+    const rId = (await ev(cdp, '__lrc.ids()'))[0]
+    const rWords0 = await ev(cdp, `__lrc.wordTimes(${J(rId)})`)
+    const rWordIdx = rWords0.findIndex((t) => t !== null && t > 1000)
+    if (rWordIdx < 0) throw new Error('BW.r 需要 demo 首行带字级')
+    // 字卡只在 ≥0.3px/ms 展开：把行级挪到 0、该字挪到 300，一屏位移才够拖过 0 点
+    await openLineSheet(cdp, 0)
+    await ev(cdp, `__lrc.setLineTimeInput('0')`)
+    await sleep(30)
+    await ev(cdp, `__lrc.clickDialogSave()`)
+    await sleep(100)
+    if (await ev(cdp, '__lrc.confirmOpen()')) {
+      await ev(cdp, '__lrc.clickConfirmOk()')
+      await sleep(100)
+    }
+    await ev(cdp, `__lrc.absWord(${J(rId)}, ${rWordIdx}, 300)`)
+    await sleep(80)
+    await setView(cdp, 0, 1200)
+    await sleep(120)
+    const rLineT0 = (await ev(cdp, `__lrc.times(${J(rId)})`))[0]
+    const rWordT0 = (await ev(cdp, `__lrc.wordTimes(${J(rId)})`))[rWordIdx]
+    const rChip = await ev(cdp, `__lrc.chipRect(${J(rId)}, ${rWordIdx})`)
+    if (rChip === null) throw new Error('no word chip rect')
+    const rTrack = await ev(
+      cdp,
+      `(function(){var el=document.querySelector('[data-lyric-track]');if(!el)return null;var r=el.getBoundingClientRect();return {left:r.left,right:r.right}})()`,
+    )
+    if (rTrack === null) throw new Error('no [data-lyric-track]')
+    const rLeftX = Math.round(rTrack.left + 2)
+    const rX = Math.round(rChip.x)
+    const rY = Math.round(rChip.y)
+    await mouse(cdp, 'mousePressed', rX, rY, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', rX - 12, rY, { buttons: 1, button: 'left' })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', rLeftX, rY, { buttons: 1, button: 'left' })
+    await sleep(30)
+    await mouse(cdp, 'mouseReleased', rLeftX, rY, { buttons: 0 })
+    await sleep(180)
+    const rWords1 = await ev(cdp, `__lrc.wordTimes(${J(rId)})`)
+    const rLineT1 = (await ev(cdp, `__lrc.times(${J(rId)})`))[0]
+    assert(
+      checks,
+      'BW.r 字卡左拖越界 → 该字时间 = 0、行级时间不动',
+      rWords1[rWordIdx] === 0 && rLineT1 === rLineT0,
+      `word ${rWordT0} -> ${rWords1[rWordIdx]}, line ${rLineT0} -> ${rLineT1}, chip.x ${rX}`,
     )
   } finally {
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })

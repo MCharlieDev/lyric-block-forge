@@ -254,4 +254,45 @@ export default async function testBZ(cdp, checks) {
       escapedF.draft === '-500' && escapedF.focused === false && eq(escapedF.t0, movedF.t0),
     J({ beforeF, movedF, blurredF, escapedF, nF0 }),
   )
+
+  // ---------- BZ.g 输入 -99999 → 首行夹到 0（正常落盘），再输一次提示已在 0 点 ----------
+  await ev(cdp, '__lrc.clearSel()')
+  await ev(cdp, `__lrc.clickLineCheckbox(${J(l0)})`)
+  await sleep(40)
+  const nG0 = await ev(cdp, '__lrc.logLen()')
+  const beforeG = await ev(cdp, `__lrc.times(${J(l0)})`)
+  await setShiftDraft(cdp, '-99999')
+  await clickShiftApply(cdp)
+  const movedG = await ev(cdp, `({ t0: __lrc.times(${J(l0)}), logLen: __lrc.logLen() })`)
+  await setShiftDraft(cdp, '-99999')
+  await clickShiftApply(cdp)
+  const clampedG = await ev(
+    cdp,
+    `({ t0: __lrc.times(${J(l0)}), logLen: __lrc.logLen(), toast: __lrc.toastText() })`,
+  )
+  assert(
+    checks,
+    'BZ.g 输入 -99999 → 首行夹到 0（正常落盘），再输一次提示已在 0 点',
+    beforeG[0] > 0 && movedG.t0[0] === 0 && movedG.logLen === nG0 + 1 &&
+      clampedG.t0[0] === 0 && clampedG.logLen === movedG.logLen &&
+      clampedG.toast === '所选行已在 0 点，无法再向前移动',
+    J({ beforeG, movedG, clampedG, nG0 }),
+  )
+
+  // ---------- BZ.h 输入 -99999（已是 0 的行）→ 原样不动 + 提示 ----------
+  const nH0 = await ev(cdp, '__lrc.logLen()')
+  const beforeH = await ev(cdp, `__lrc.times(${J(l0)})`)
+  await setShiftDraft(cdp, '-99999')
+  await clickShiftApply(cdp)
+  const afterH = await ev(
+    cdp,
+    `({ t0: __lrc.times(${J(l0)}), logLen: __lrc.logLen(), toast: __lrc.toastText() })`,
+  )
+  assert(
+    checks,
+    'BZ.h 输入 -99999（已是 0 的行）→ 原样不动 + 提示',
+    eq(afterH.t0, beforeH) && afterH.logLen === nH0 &&
+      afterH.toast === '所选行已在 0 点，无法再向前移动',
+    J({ beforeH, afterH, nH0 }),
+  )
 }

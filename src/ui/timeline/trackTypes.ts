@@ -71,6 +71,11 @@ export interface DragSession {
   modifiers: SelectModifiers
   /** 吸附基准起点（被按块的起点毫秒） */
   pressedStartMs: number
+  /**
+   * 本次拖动涉及的最早时间（多选取各行首个时间的最小值；无时间的行忽略）。
+   * `Number.POSITIVE_INFINITY` 表示无时间约束（未打轴整块 / 纯点击）。
+   */
+  minStartMs: number
   /** 被按块是否未打轴（`single` 模式决定落 stampLine 还是 offset） */
   pressedIsUntimed: boolean
   /** 本次要一起位移的行（`multi` 为参与集，`single` 为单块） */
