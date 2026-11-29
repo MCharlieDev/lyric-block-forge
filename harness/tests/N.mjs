@@ -1,15 +1,22 @@
 // harness/tests/N.mjs — 从 run.mjs tests 区整体搬出（文件树重构 · 轮 4 · B1），函数体逐字未改。
 import { J, MOD, eq, ev, sleep } from '../lib/cdp.mjs'
 import { assert, clickBlock } from '../lib/app.mjs'
+import { setupAudio } from '../lib/audio.mjs'
+import { setView } from '../lib/gestures.mjs'
 
 // N. 选择层去类型化：Ctrl toggle 异类、Shift 范围跨类型全纳入
 export default async function testN(cdp, checks) {
+  // 新语义下未打轴块排到已打轴块之后 → 先撑开时长并把视口移到 l3~未打轴块区段（同 J）
+  await setupAudio(cdp)
   const ids = await ev(cdp, '__lrc.ids()')
   const [, , , l3] = ids
   const u1 = await ev(cdp, `__lrc.addBlank('未打轴N1')`)
   await sleep(40)
   const u2 = await ev(cdp, `__lrc.addBlank('未打轴N2')`)
   await sleep(80)
+  // 视口需同时覆盖首行 demo（~12s）与排在末尾的未打轴块（~31s）
+  await setView(cdp, 11000, 22000)
+  await sleep(120)
 
   // N1: Ctrl+点击异类（已打轴 l0 + 未打轴 u1）→ 正常加选
   await clickBlock(cdp, ids[0])

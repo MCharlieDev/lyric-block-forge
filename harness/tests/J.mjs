@@ -1,12 +1,20 @@
 // harness/tests/J.mjs — 从 run.mjs tests 区整体搬出（文件树重构 · 轮 4 · B1），函数体逐字未改。
 import { J, MOD, eq, ev, sleep } from '../lib/cdp.mjs'
 import { assert, clickBlock, mouse } from '../lib/app.mjs'
+import { setupAudio } from '../lib/audio.mjs'
+import { setView } from '../lib/gestures.mjs'
 
 export default async function testJ(cdp, checks) {
+  // 新语义：未打轴块排在最后一块已打轴块之后，demo 4 行已打轴会把两个未打轴块推到时长尾部
+  // （第二个恰好压在时长末端、点不到）。导入 60s 音频撑开时长，并把视口移到未打轴块区段，
+  // 保持本用例「未打轴多选 + blocked」的意图不变。
+  await setupAudio(cdp)
   const u1 = await ev(cdp, `__lrc.addBlank('未打轴J1')`)
   await sleep(40)
   const u2 = await ev(cdp, `__lrc.addBlank('未打轴J2')`)
   await sleep(80)
+  await setView(cdp, 24000, 12000)
+  await sleep(120)
   await clickBlock(cdp, u1)
   await clickBlock(cdp, u2, MOD.ctrl)
   const setup = await ev(cdp, '__lrc.sel()')
@@ -17,6 +25,7 @@ export default async function testJ(cdp, checks) {
   const p = await ev(cdp, `__lrc.point(${J(u1)})`)
   const x0 = Math.round(p.x)
   const y0 = Math.round(p.y)
+
   const n0 = await ev(cdp, '__lrc.logLen()')
 
   await mouse(cdp, 'mousePressed', x0, y0, { buttons: 1 })

@@ -19,6 +19,7 @@ import {
   WORD_CARD_PIXELS_PER_MS,
 } from './constants'
 import { LyricBlock, type SelectModifiers } from './LyricBlock'
+import { edgePanSpeed } from './edgePan'
 import { layoutWordChips, stackWordChipWidths, type WordChipBox } from './blockLayout'
 import { deriveDisplayChips } from './displayChips'
 import { layoutRows, type RowLayoutItem } from './rowLayout'
@@ -41,6 +42,9 @@ import { useTimelineViewportContext } from './viewportContext'
 
 import { nextGreater, snapOffsetPx, type SnapResult } from './trackSnap'
 import type { DragMode, DragSession, LaidOutRow, PendingMajorChange, RowModel } from './trackTypes'
+
+/** 拖块贴边自动滚的启动延迟：避免快速拖到边缘就松手时误触发平移。 */
+const EDGE_PAN_DWELL_MS = 100
 
 /**
  * 歌词块轨道（架构文档 §6.1 第三层）。
@@ -126,12 +130,15 @@ export function LyricTrack() {
       .filter((value): value is number => value !== null)
       .sort((a, b) => a - b)
 
-    // 未打轴的块没有时间可依，从 0 起按 DEFAULT_BLOCK_MS 依次右移占位
+    // 未打轴的块排在最后一块已打轴块之后，按 DEFAULT_BLOCK_MS 依次右移占位；
+    // 没有任何已打轴块时基准退化为 0，并保持原有「首块从 0 起」的退化行为
+    const hasTimed = sortedStarts.length > 0
+    const untimedBaseMs = hasTimed ? sortedStarts[sortedStarts.length - 1] : 0
     let untimedIndex = 0
 
     return base.map((item) => {
       if (item.times.length === 0) {
-        const startMs = untimedIndex * DEFAULT_BLOCK_MS
+        const startMs = untimedBaseMs + (untimedIndex + (hasTimed ? 1 : 0)) * DEFAULT_BLOCK_MS
         untimedIndex += 1
         return { ...item, startMs, spanMs: DEFAULT_BLOCK_MS, isUntimed: true }
       }
@@ -264,6 +271,22 @@ export function LyricTrack() {
    * 松手才提交**一条**日志（多选 `selection-offset` / 单块 `manual-nudge` / 未打轴 `manual-timestamp`）。
    * ------------------------------------------------------------------ */
   const dragRef = useRef<DragSession | null>(null)
+
+  /**
+   * 拖块边缘自动滚的补偿量（px）。
+   *
+   * 视口贴边平移时，块的时间坐标不变、屏幕位置会随平面平移向左滑走；
+   * 把「本次拖动已平移的像素」累加进拖动位移，块才会继续跟着指针，
+   * move 预览与 up 落点共用同一份补偿（预览 = 落点）。
+   */
+  const dragPanPxRef = useRef(0)
+  /** 最近一次指针横坐标：自动滚 rAF 里按它算贴边速度（指针停住时 move 不再触发）。 */
+  const lastPointerXRef = useRef(0)
+  const edgePanFrameRef = useRef<number | null>(null)
+  const edgePanLastTsRef = useRef(0)
+  const edgePanLastStartMsRef = useRef(0)
+  /** 指针连续贴边满 {@link EDGE_PAN_DWELL_MS} 才开始平移；离开边缘即清零。 */
+  const edgePanDwellStartRef = useRef(0)
 
   /**
    * 待确认的重大改变。
@@ -415,11 +438,67 @@ export function LyricTrack() {
       snapshot.pixelsPerMs,
     )
 
+  /** 自动滚 rAF 要复用最新的拖动落点计算，避免闭包拿到旧的排版快照。 */
+  const applyDragMoveRef = useRef<(session: DragSession, clientX: number) => void>(() => {})
+
+  /** 停掉拖块边缘自动滚的 rAF 循环（松手 / 取消 / Esc / 异常退出共用）。 */
+  const stopEdgePanLoop = (): void => {
+    if (edgePanFrameRef.current === null) return
+    window.cancelAnimationFrame(edgePanFrameRef.current)
+    edgePanFrameRef.current = null
+  }
+
+  /**
+   * 拖块期间逐帧检查指针是否贴住视口左右边缘：
+   * 贴边时按 {@link edgePanSpeed} 平移视口，并把视口**实际**位移补偿进拖动位移
+   * （逐帧读 `frame.view.startMs` 的差值，平移被夹住时也不会多补）。
+   */
+  const startEdgePanLoop = (): void => {
+    if (edgePanFrameRef.current !== null) return
+    edgePanLastStartMsRef.current = kernel.getFrame().view.startMs
+    edgePanLastTsRef.current = performance.now()
+    edgePanDwellStartRef.current = 0
+    const step = (now: number): void => {
+      edgePanFrameRef.current = null
+      const session = dragRef.current
+      if (session === null || !session.dragging || session.mode === 'word') return
+      const view = kernel.getFrame().view
+      const pannedPx = (view.startMs - edgePanLastStartMsRef.current) * view.pixelsPerMs
+      edgePanLastStartMsRef.current = view.startMs
+      if (pannedPx !== 0) dragPanPxRef.current += pannedPx
+      const track = planeRef.current?.parentElement
+      const widthPx = kernel.getViewportSize().widthPx
+      if (track !== undefined && track !== null && widthPx > 0) {
+        const rect = track.getBoundingClientRect()
+        const dt = Math.max(0, now - edgePanLastTsRef.current)
+        const speed = edgePanSpeed(lastPointerXRef.current, rect.left, widthPx)
+        // 贴边满 EDGE_PAN_DWELL_MS 才启动：拖到一半恰好松手在边缘时不应触发平移
+        if (speed === 0) edgePanDwellStartRef.current = 0
+        else if (edgePanDwellStartRef.current === 0) edgePanDwellStartRef.current = now
+        const dwelled =
+          edgePanDwellStartRef.current !== 0 && now - edgePanDwellStartRef.current >= EDGE_PAN_DWELL_MS
+        // px/ms × ms = px；贴边越深越快，中间区域 speed = 0 不滚
+        if (speed !== 0 && dt > 0 && dwelled) kernel.panByPixels(speed * dt)
+      }
+      edgePanLastTsRef.current = now
+      // 平移后按「当前指针 + 累计平移」重算落点，保持跟手
+      applyDragMoveRef.current(session, lastPointerXRef.current)
+      if (dragRef.current === session && session.dragging) {
+        edgePanFrameRef.current = window.requestAnimationFrame(step)
+      }
+    }
+    edgePanFrameRef.current = window.requestAnimationFrame(step)
+  }
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     // 防御性重置：上一轮若异常退出，辅助线可能还残留
     hideGuide()
     // 只接主键：右键 / 中键不参与拖动
     if (event.button !== 0) return
+    // 每次按下都重置边缘自动滚的会话态（补偿量与最近指针位置）
+    stopEdgePanLoop()
+    dragPanPxRef.current = 0
+    lastPointerXRef.current = event.clientX
     const blockEl = (event.target as HTMLElement).closest<HTMLElement>('[data-lyric-block]')
     // 先在"捕获之前"记下命中：供 click 时的背景清空判定（见 pressedOnBlockRef）
     pressedOnBlockRef.current = blockEl !== null
@@ -592,12 +671,12 @@ export function LyricTrack() {
     }
   }
 
-  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    const session = dragRef.current
-    if (session === null || session.pointerId !== event.pointerId) return
-    // 修饰键点击不参与拖动
-    if (session.mode === 'click') return
-    const rawPx = event.clientX - session.startClientX
+  /**
+   * 按指针横坐标重算拖动落点（pointermove 与边缘自动滚 rAF 共用）。
+   * `dragPanPxRef` 补偿自动滚造成的视口位移，保证块始终跟着指针。
+   */
+  const applyDragMove = (session: DragSession, clientX: number): void => {
+    const rawPx = clientX - session.startClientX + dragPanPxRef.current
     // 行首拖动：块左缘跟随指针、宽度反向补偿，内层 word 容器反向位移把字卡钉在屏上。
     // 位移夹到「时间 ≥ 0」的下界；几何与辅助线一律用吸附后的 offsetPx（预览 = 落点）。
     if (session.mode === 'line-start') {
@@ -608,6 +687,7 @@ export function LyricTrack() {
         session.dragging = true
         // 真正进入拖动：开始实时改写块内 / 列表时间码（只写 DOM，不触发渲染）
         beginTimePreview(session.moveLineIds)
+        startEdgePanLoop()
       }
       const { offsetPx, snappedMs } = calculateSnapAndOffset(dx, session)
       const el = session.nodes.get(session.pressedLineId)
@@ -654,6 +734,7 @@ export function LyricTrack() {
         el.style.zIndex = '10'
         el.style.cursor = 'grabbing'
       }
+      startEdgePanLoop()
     }
     if (session.mode === 'blocked') return
     const { offsetPx, snappedMs } = calculateSnapAndOffset(rawPx, session)
@@ -666,6 +747,17 @@ export function LyricTrack() {
     if (snappedMs === null) hideGuide()
     else showGuide(snappedMs)
   }
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const session = dragRef.current
+    if (session === null || session.pointerId !== event.pointerId) return
+    // 修饰键点击不参与拖动
+    if (session.mode === 'click') return
+    // 记录最近指针位置：指针贴边停住不动时，自动滚 rAF 仍要按它算速度
+    lastPointerXRef.current = event.clientX
+    applyDragMove(session, event.clientX)
+  }
+  applyDragMoveRef.current = applyDragMove
 
   /**
    * 松手 / 取消时按设置恢复跟随。
@@ -716,6 +808,7 @@ export function LyricTrack() {
     const session = dragRef.current
     if (session === null || session.pointerId !== event.pointerId) return
     dragRef.current = null
+    stopEdgePanLoop()
     // 显式收口：multi + confirm 分支不走 clearSessionStyles，须在此先隐藏辅助线
     hideGuide()
     restoreFollowAfterDrag(session)
@@ -749,7 +842,10 @@ export function LyricTrack() {
     // 位移夹到「时间 ≥ 0」；落点取吸附结果（与 move 预览同口径），|Δ| < 10 视为点击。
     if (session.mode === 'line-start') {
       const minDx = -session.pressedStartMs * snapshot.pixelsPerMs
-      const rawDx = Math.max(event.clientX - session.startClientX, minDx)
+      const rawDx = Math.max(
+        event.clientX - session.startClientX + dragPanPxRef.current,
+        minDx,
+      )
       const { offsetPx, snappedMs } = calculateSnapAndOffset(rawDx, session)
       const targetMs =
         snappedMs ?? session.pressedStartMs + Math.round(offsetPx / snapshot.pixelsPerMs)
@@ -804,7 +900,7 @@ export function LyricTrack() {
       return
     }
 
-    const rawPx = event.clientX - session.startClientX
+    const rawPx = event.clientX - session.startClientX + dragPanPxRef.current
     // 与 move 完全同口径，避免松手落点与拖动预览不一致
     const { offsetPx } = calculateSnapAndOffset(rawPx, session)
 
@@ -884,6 +980,7 @@ export function LyricTrack() {
     const session = dragRef.current
     if (session === null || session.pointerId !== event.pointerId) return
     dragRef.current = null
+    stopEdgePanLoop()
     restoreFollowAfterDrag(session)
     clearSessionStyles(session)
     endTimePreview(true)
@@ -900,6 +997,7 @@ export function LyricTrack() {
     if (session === null || !session.dragging) return
     event.preventDefault()
     dragRef.current = null
+    stopEdgePanLoop()
     restoreFollowAfterDrag(session)
     clearSessionStyles(session)
     endTimePreview(true)

@@ -346,6 +346,87 @@ export default async function testBW(cdp, checks) {
     await sleep(120)
     const f1 = await viewStart(cdp)
     assert(checks, 'BW.f 鼠标横拖波形不改 viewStartMs（桌面零变化）', Math.abs(f1 - f0) <= 1, `${f0} -> ${f1}`)
+
+    // ---- BW.n / BW.o：未打轴块排序 + 拖块边缘自动滚（桌面鼠标，reset 后从干净 demo 起步）----
+    await reset(cdp)
+    // 只保留 2 行已打轴：删掉后两行 demo，得到「2 已打轴 + 2 未打轴」目标场景
+    const nIds = await ev(cdp, '__lrc.ids()')
+    await ev(cdp, `__lrc.store.getState().removeLines(${J(nIds.slice(2))})`)
+    await sleep(100)
+    const nTimedIds = await ev(cdp, '__lrc.ids()')
+    const nTimes = []
+    for (const id of nTimedIds) nTimes.push((await ev(cdp, `__lrc.times(${J(id)})`))[0])
+    let nMax = -1
+    let nMaxId = null
+    nTimedIds.forEach((id, i) => {
+      if (typeof nTimes[i] === 'number' && nTimes[i] > nMax) {
+        nMax = nTimes[i]
+        nMaxId = id
+      }
+    })
+    const nBlankA = await ev(cdp, `__lrc.addBlank('BW排序A')`)
+    const nBlankB = await ev(cdp, `__lrc.addBlank('BW排序B')`)
+    await sleep(120)
+    await setView(cdp, Math.max(0, nMax), 10000)
+    await sleep(80)
+    const nPpms = (await ev(cdp, '__lrc.viewInfo()')).pixelsPerMs
+    const nDbm = await ev(cdp, '__lrc.defaultBlockMs()')
+    const nLeft = async (id) => {
+      const s = await ev(cdp, `(function(){var el=__lrc.block(${J(id)});return el?el.style.left:null})()`)
+      return s === null ? null : Number.parseFloat(s)
+    }
+    const nLastLeft = await nLeft(nMaxId)
+    const nALeft = await nLeft(nBlankA)
+    const nBLeft = await nLeft(nBlankB)
+    const nExpectA = nLastLeft === null ? null : nLastLeft + nDbm * nPpms
+    assert(
+      checks,
+      'BW.n 未打轴块排在末尾：后两块 x 递增，且首块未打轴 = 最后已打轴块起点 + DEFAULT_BLOCK_MS',
+      nLastLeft !== null &&
+        nALeft !== null &&
+        nBLeft !== null &&
+        nBLeft > nALeft &&
+        Math.abs(nALeft - nExpectA) <= 2,
+      `last=${nLastLeft}, a=${nALeft}, b=${nBLeft}, expect=${nExpectA} (ppms=${nPpms}, dbm=${nDbm})`,
+    )
+
+    // BW.o：拖住块把指针停在视口右边缘 300ms → 视口自动右移、仍处拖动态、松开正常提交
+    const oId = nTimedIds[0]
+    const oT0 = (await ev(cdp, `__lrc.times(${J(oId)})`))[0]
+    await setView(cdp, Math.max(0, oT0 - 1000), 8000)
+    const oStart0 = await viewStart(cdp)
+    const oLog0 = await ev(cdp, '__lrc.logLen()')
+    const oP = await ev(cdp, `__lrc.point(${J(oId)})`)
+    if (oP === null) throw new Error('no rect for ' + oId)
+    const oX = Math.round(oP.x)
+    const oY = Math.round(oP.y)
+    const oHit = await ev(cdp, `__lrc.elementAt(${oX}, ${oY})`)
+    if (oHit !== oId) throw new Error(`edge-pan drag miss: at (${oX},${oY}) hit=${oHit}`)
+    const oTrack = await ev(
+      cdp,
+      `(function(){var el=document.querySelector('[data-lyric-track]');if(!el)return null;var r=el.getBoundingClientRect();return {left:r.left,right:r.right}})()`,
+    )
+    if (oTrack === null) throw new Error('no [data-lyric-track]')
+    const oEdgeX = Math.round(oTrack.right - 2)
+    await mouse(cdp, 'mousePressed', oX, oY, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', oX + 12, oY, { buttons: 1, button: 'left' })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', oEdgeX, oY, { buttons: 1, button: 'left' })
+    await sleep(300)
+    const oStart1 = await viewStart(cdp)
+    const oStyle = await ev(cdp, `__lrc.style(${J(oId)})`)
+    const oDragging = oStyle !== null && typeof oStyle.transform === 'string' && oStyle.transform !== ''
+    await mouse(cdp, 'mouseReleased', oEdgeX, oY, { buttons: 0 })
+    await sleep(180)
+    const oLog1 = await ev(cdp, '__lrc.logLen()')
+    const oT1 = (await ev(cdp, `__lrc.times(${J(oId)})`))[0]
+    assert(
+      checks,
+      'BW.o 拖块贴视口右边缘 300ms → 视口自动右移、仍处拖动态、松开正常提交',
+      oStart1 > oStart0 + 0.5 && oDragging && oLog1 > oLog0 && oT1 > oT0,
+      `startMs ${Math.round(oStart0)} -> ${Math.round(oStart1)}, dragging=${oDragging}, log ${oLog0} -> ${oLog1}, t ${oT0} -> ${oT1}`,
+    )
   } finally {
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)

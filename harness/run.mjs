@@ -170,10 +170,13 @@ const BOOTSTRAP = `
     // 网格吸附：档位换算与刻度尺共用 adaptiveGridMs + LABEL_MIN_GAP_PX，禁止在 harness 里硬编码
     var _adaptiveGridMs = null;
     var _labelMinGapPx = null;
+    // 未打轴块占位间隔：从应用常量取，避免在 harness 里硬编码 1000
+    var _defaultBlockMs = 1000;
     if (constUrl) {
       try {
         var constMod2 = await import(constUrl);
         if (typeof constMod2.LABEL_MIN_GAP_PX === 'number') _labelMinGapPx = constMod2.LABEL_MIN_GAP_PX;
+        if (typeof constMod2.DEFAULT_BLOCK_MS === 'number') _defaultBlockMs = constMod2.DEFAULT_BLOCK_MS;
       } catch (e) { /* 用默认值兜底 */ }
     }
     var timeMapUrl = await find('/timeline/timeMap.ts');
@@ -660,6 +663,8 @@ const BOOTSTRAP = `
         if (!_followRatiosFor) return null;
         return _followRatiosFor(width);
       },
+      // 未打轴块的占位间隔（应用常量 DEFAULT_BLOCK_MS）
+      defaultBlockMs: function () { return _defaultBlockMs; },
       setFollowPaused: function (b) { if (!_ensureAll()) return false; _kernel.setFollowPaused(!!b); return true; },
       snapView: function () { if (!_ensureAll()) return false; _kernel.snapViewToPlayhead(_adapters.audio.getCurrentTimeMs()); return true; },
       cancelFollowAnim: function () { if (!_ensureAll()) return false; _kernel.cancelFollowAnimation(); return true; },

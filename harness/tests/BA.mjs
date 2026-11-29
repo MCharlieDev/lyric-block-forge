@@ -54,6 +54,11 @@ export default async function testBA(cdp, checks) {
 
   // d：未打轴行拖动 → 辅助线 + 松手打轴落盘
   s = await setupSnapCase(cdp, SNAP_GRID_ONLY, 0, 6000)
+  // 新语义：未打轴块排在最后一块已打轴块之后（demo 行已打轴，会让占位跑到 ~29s）。
+  // 这里先清空 demo 行，让「无已打轴块 → 基准 0」的退化分支生效，保持本用例「从 0 起拖到 1000」的意图与断言不变
+  const demoIds = await ev(cdp, '__lrc.ids()')
+  await ev(cdp, `__lrc.store.getState().removeLines(${J(demoIds)})`)
+  await sleep(80)
   const blank = await ev(cdp, `__lrc.addBlank('BA辅助线')`)
   await sleep(80)
   await setView(cdp, 0, 6000)

@@ -11,12 +11,8 @@ import {
   seekPlayhead,
 } from '../utils/editorCommands'
 import { useEditorStore } from '../stores/editorStore'
-import {
-  EDGE_PAN_MAX_SPEED_PX_PER_S,
-  EDGE_ZONE_PX,
-  LYRIC_TRACK_HEIGHT_PX,
-  RULER_HEIGHT_PX,
-} from './constants'
+import { LYRIC_TRACK_HEIGHT_PX, RULER_HEIGHT_PX } from './constants'
+import { edgePanSpeed } from './edgePan'
 import { timeToX, xToTime } from './timeMap'
 import { useTimelineFrame, type TimelineFrame } from './useTimelineViewport'
 import { useTimelineViewportContext } from './viewportContext'
@@ -110,15 +106,11 @@ export function PlayheadLayer() {
     if (widthPx <= 0) return
 
     const view = kernel.getFrame().view
-    const left = rawX < EDGE_ZONE_PX
-    const right = rawX > widthPx - EDGE_ZONE_PX
+    const speedPxPerMs = edgePanSpeed(rawX, 0, widthPx)
 
-    if (left || right) {
-      // 越界越深 → 速度越快（与滚动条边缘自动滚同一范式）
-      const overshoot = left ? EDGE_ZONE_PX - rawX : rawX - (widthPx - EDGE_ZONE_PX)
-      const t = Math.min(1, Math.max(0, overshoot / EDGE_ZONE_PX))
-      const velocity = t * EDGE_PAN_MAX_SPEED_PX_PER_S
-      kernel.startAutoPan(left ? -velocity : velocity)
+    if (speedPxPerMs !== 0) {
+      // 越界越深 → 速度越快（与歌词块拖动边缘自动滚共用同一纯函数）
+      kernel.startAutoPan(speedPxPerMs * 1000)
       // 播放头钉在视口边缘（夹进 [0, W]，不留白），时间按该固定屏幕位算
       const edgeX = Math.min(widthPx, Math.max(0, rawX))
       edgeXRef.current = edgeX
