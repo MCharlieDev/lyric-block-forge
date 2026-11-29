@@ -97,7 +97,7 @@ export function ConfirmDialog({
             {dontAskLabel}
           </label>
         ) : null}
-        <div className="mt-4 flex items-center justify-end gap-2">
+        <div className="mt-4 flex items-center justify-end gap-4">
           <button
             type="button"
             data-confirm-cancel=""

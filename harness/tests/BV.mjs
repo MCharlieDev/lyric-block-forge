@@ -2,7 +2,8 @@
 import fs from 'node:fs'
 import { J, ev, sleep } from '../lib/cdp.mjs'
 import { assert } from '../lib/app.mjs'
-import { dragSheetDown, moveTo, pressAt, releaseAt } from '../lib/gestures.mjs'
+import { dragSheetDown, moveTo, pressAt, releaseAt, setView } from '../lib/gestures.mjs'
+import { armPlayback, setupAudio } from '../lib/audio.mjs'
 
 /**
  * BV · 移动端日志抽屉接入真实 LogPanel（375×667）。
@@ -33,6 +34,42 @@ export default async function testBV(cdp, checks) {
       `window.innerWidth === 375 && window.innerHeight === 667 && document.querySelector('[data-mobile-toolbar] button[title="日志"]') !== null`,
       2000,
       '窄屏视口 + 移动工具栏就绪',
+    )
+
+    // BV.r / BV.s：窄屏跟随比例 1.5 : 7 : 1.5（纯函数直测 + 真实播放实跑）
+    const followNarrow = await ev(cdp, '__lrc.followRatios(375)')
+    const followDesktop = await ev(cdp, '__lrc.followRatios(1280)')
+    assert(
+      checks,
+      'BV.r 跟随比例按视口取值：窄屏 0.15 / 0.85，桌面 0.2 / 0.8',
+      followNarrow !== null &&
+        followDesktop !== null &&
+        Math.abs(followNarrow.target - 0.15) < 1e-9 &&
+        Math.abs(followNarrow.trigger - 0.85) < 1e-9 &&
+        Math.abs(followDesktop.target - 0.2) < 1e-9 &&
+        Math.abs(followDesktop.trigger - 0.8) < 1e-9,
+      J({ followNarrow, followDesktop }),
+    )
+    await setupAudio(cdp)
+    await ev(cdp, `__lrc.updateSettings({ followResumeMode: 'snap' })`)
+    await ev(cdp, '__lrc.setFollowPaused(false)')
+    await setView(cdp, 12000, 5000)
+    await armPlayback(cdp, 13000)
+    await ev(cdp, '__lrc.setClockMs(30000)')
+    await sleep(320)
+    const narrowView = await ev(cdp, '__lrc.viewInfo()')
+    await ev(cdp, '__lrc.pauseAudio()')
+    // 翻页落点按触发时刻的播放头（30000）量：播放头 x / 视口宽。
+    // 必须用可见起点 startMs 折算（windowStartMs/EndMs 是含 overscan 的渲染窗口，跨度 ≠ 可见窗口）
+    const narrowRatio =
+      narrowView === null
+        ? null
+        : ((30000 - narrowView.startMs) * narrowView.pixelsPerMs) / narrowView.viewportWidthPx
+    assert(
+      checks,
+      'BV.s 窄屏实跑：翻页后播放头 x / 视口宽 ≈ 0.15（±0.02）',
+      narrowRatio !== null && Math.abs(narrowRatio - 0.15) <= 0.02,
+      J({ narrowView, narrowRatio }),
     )
 
     await ev(
@@ -415,6 +452,26 @@ export default async function testBV(cdp, checks) {
         switched.opPanel === true &&
         switched.sheets === 1,
       J({ firstTop, closedByButton, reopenedTop, switched }),
+    )
+
+    // BV.t：操作弹窗「把手底边 → 顶排按钮顶边」= 12px（±2）
+    await sleep(350) // 抽屉展开是 CSS 过渡，位置必须在动画结束后取样
+    const opGap = await ev(
+      cdp,
+      `(function(){
+         var handle = document.querySelector('[data-sheet-handle]');
+         var btn = document.querySelector('[data-operation-panel] [data-op-action="volume"]');
+         if (handle === null || btn === null) return null;
+         var h = handle.getBoundingClientRect();
+         var b = btn.getBoundingClientRect();
+         return { gap: b.top - h.bottom, handleBottom: h.bottom, buttonTop: b.top };
+       })()`,
+    )
+    assert(
+      checks,
+      'BV.t 操作弹窗把手底边 → 顶排按钮顶边 = 12px（10~14）',
+      opGap !== null && opGap.gap >= 10 && opGap.gap <= 14,
+      J(opGap),
     )
 
     // BV.j / BV.k：槽位裁切 —— 下滑超出可用区的部分被槽位裁掉，可见底边永不越过工具栏顶边

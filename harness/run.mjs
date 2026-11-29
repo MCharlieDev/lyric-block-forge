@@ -158,6 +158,15 @@ const BOOTSTRAP = `
         if (typeof constMod.FOLLOW_TARGET_RATIO === 'number') _ftr = constMod.FOLLOW_TARGET_RATIO;
       } catch (e) { /* 用默认值兜底 */ }
     }
+    // 按视口取跟随比例（窄屏 0.15 / 0.85，桌面 0.2 / 0.8）：直接测应用纯函数，禁止在 harness 里复刻分支
+    var _followRatiosFor = null;
+    var followRatiosUrl = await find('/timeline/followRatios.ts');
+    if (followRatiosUrl) {
+      try {
+        var followMod = await import(followRatiosUrl);
+        if (typeof followMod.followRatiosFor === 'function') _followRatiosFor = followMod.followRatiosFor;
+      } catch (e) { /* 用默认值兜底 */ }
+    }
     // 网格吸附：档位换算与刻度尺共用 adaptiveGridMs + LABEL_MIN_GAP_PX，禁止在 harness 里硬编码
     var _adaptiveGridMs = null;
     var _labelMinGapPx = null;
@@ -641,9 +650,15 @@ const BOOTSTRAP = `
       followTargetFor: function (ms) {
         if (!_ensureAll()) return null;
         var s = _kernel.getSnapshot();
-        var raw = ms - (s.viewportWidthPx * _ftr) / s.pixelsPerMs;
+        var target = _followRatiosFor ? _followRatiosFor(s.viewportWidthPx).target : _ftr;
+        var raw = ms - (s.viewportWidthPx * target) / s.pixelsPerMs;
         var maxStart = Math.max(0, s.durationMs - s.viewportWidthPx / s.pixelsPerMs);
         return Math.max(0, Math.min(raw, maxStart));
+      },
+      // 应用纯函数：按视口取跟随比例（供断言直接测分支，不依赖实际播放）
+      followRatios: function (width) {
+        if (!_followRatiosFor) return null;
+        return _followRatiosFor(width);
       },
       setFollowPaused: function (b) { if (!_ensureAll()) return false; _kernel.setFollowPaused(!!b); return true; },
       snapView: function () { if (!_ensureAll()) return false; _kernel.snapViewToPlayhead(_adapters.audio.getCurrentTimeMs()); return true; },

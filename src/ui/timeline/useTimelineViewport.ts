@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import {
   FOLLOW_ANIMATION_MS,
-  FOLLOW_TARGET_RATIO,
-  FOLLOW_TRIGGER_RATIO,
   OVERSCAN_RATIO,
   REWINDOW_RATIO,
   WHEEL_LERP,
   WHEEL_REFERENCE_FRAME_MS,
   WHEEL_SETTLE_THRESHOLD_PX,
 } from './constants'
+import { followRatiosFor } from './followRatios'
 import { clampPixelsPerMs, fitPixelsPerMs, timeToX, xToTime, type TimeView } from './timeMap'
 import { useEditorStore } from '../stores/editorStore'
 
@@ -299,9 +298,9 @@ export function createTimelineViewportKernel(): TimelineViewportKernel {
     commit()
   }
 
-  /** 跟随目标：把 `timeMs` 放到视口 `FOLLOW_TARGET_RATIO` 处所需的视口起点。 */
+  /** 跟随目标：把 `timeMs` 放到视口复位比例处所需的视口起点（窄屏 0.15，桌面 0.2）。 */
   const followTargetStartMs = (timeMs: number): number =>
-    timeMs - (viewportWidthPx * FOLLOW_TARGET_RATIO) / pixelsPerMs
+    timeMs - (viewportWidthPx * followRatiosFor(viewportWidthPx).target) / pixelsPerMs
 
   /** 停止进行中的跟随动画（幂等）。 */
   const stopFollowAnimation = (): void => {
@@ -553,7 +552,7 @@ export function createTimelineViewportKernel(): TimelineViewportKernel {
       if (followPaused || followSuspended || wheelSuspendsFollow || animation !== null || autoPanHandle !== null) return
       const x = timeToX(timeMs, { startMs: viewStartMs, pixelsPerMs })
       // 视口左侧安全区内，无需跟随
-      if (x >= 0 && x <= viewportWidthPx * FOLLOW_TRIGGER_RATIO) return
+      if (x >= 0 && x <= viewportWidthPx * followRatiosFor(viewportWidthPx).trigger) return
       const targetStartMs = followTargetStartMs(timeMs)
       // 播放头已在屏幕外：直接跳（不加动画）
       if (x < 0 || x > viewportWidthPx) {
@@ -588,7 +587,7 @@ export function createTimelineViewportKernel(): TimelineViewportKernel {
       followPaused = false
       if (viewportWidthPx <= 0) return
       const x = timeToX(timeMs, { startMs: viewStartMs, pixelsPerMs })
-      if (x >= 0 && x <= viewportWidthPx * FOLLOW_TRIGGER_RATIO) return
+      if (x >= 0 && x <= viewportWidthPx * followRatiosFor(viewportWidthPx).trigger) return
       const targetStartMs = followTargetStartMs(timeMs)
       if (x < 0 || x > viewportWidthPx) {
         applyView(targetStartMs, pixelsPerMs)
