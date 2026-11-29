@@ -1,5 +1,6 @@
 import type { AdapterContext } from '@adapters'
 import { createId, getReplayedWordTime, type AudioAsset } from '@core'
+import { stageImportedAudioBlob } from '../persistence/sessionStore'
 import { lineIsMovable, selectVisibleLines, useEditorStore } from '../stores/editorStore'
 import { showToast } from '../stores/toastStore'
 
@@ -67,7 +68,7 @@ export function isScrubbing(): boolean {
   return scrubMs !== null
 }
 
-/** 拖动会话中的当前时间（毫秒）；不在拖动中返回 `null`。 */
+/** 拖动过程中的当前时间（毫秒）；不在拖动中返回 `null`。 */
 export function getScrubMs(): number | null {
   return scrubMs
 }
@@ -499,6 +500,8 @@ export async function importAudioCommand(adapters: AdapterContext, file?: File):
             data: file,
           }
     if (content === null) return
+    // 音频端口解码后会 revoke object URL，先把原始字节暂存给会话持久化层
+    stageImportedAudioBlob(content.ref.uri, content.data)
 
     const draft: AudioAsset = {
       id: createId('audio'),

@@ -45,12 +45,38 @@ export async function waitReady(cdp) {
   throw new Error('boot timeout')
 }
 
+/**
+ * 清掉会话持久化库，保证每条用例仍从 demo 干净文档开始。
+ *
+ * 页面里的会话 store 收到 versionchange 会主动关连接（见 sessionStore.openDb），
+ * 所以这里能等到真正的 success；blocked / error 也一律放行，避免 reset 卡死。
+ */
+async function deleteSessionDatabase(cdp) {
+  try {
+    await ev(
+      cdp,
+      `new Promise(function(resolve){
+        try {
+          var request = indexedDB.deleteDatabase('lrc-editor')
+          request.onsuccess = function(){ resolve('deleted') }
+          request.onerror = function(){ resolve('error') }
+          request.onblocked = function(){ resolve('blocked') }
+        } catch (e) { resolve('error') }
+      })`,
+    )
+  } catch {
+    // 页面执行上下文不可用：忽略，下一次 navigate 仍是干净启动
+  }
+}
+
 export async function reset(cdp) {
   // 视口基准必须每次重置：BN 组会临时模拟 375×667 手机视口，
   // 若异常中断未恢复，会静默影响后续所有组（左右面板是否渲染）。
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
   })
+  // 先清会话库再导航：导航时 pagehide 的 flush 已被库的 versionchange 标记拦掉
+  await deleteSessionDatabase(cdp)
   const loaded = cdp.waitEvent('Page.loadEventFired').catch(() => {})
   await cdp.send('Page.navigate', { url: APP + '?run=' + Date.now() })
   await loaded

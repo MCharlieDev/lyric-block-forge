@@ -24,8 +24,8 @@ import {
 } from '@core'
 import { deriveInitialWordTimes, resolveCutAnchor } from '@core/lyrics/wordTimes'
 import { createDemoSession } from './demoSession'
+import { useSettingsStore } from './settingsStore'
 import { formatDuration, formatTimecode } from '../utils/format'
-
 import type { EditorState, SelectionState } from './editorTypes'
 import { lineIsMovable, selectVisibleLines } from './editorSelectors'
 
@@ -288,6 +288,20 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       replay: computeReplay(document, nextLog),
       document: { ...document, audioRef: asset.id, updatedAt: Date.now() },
     })
+  },
+
+  hydrateFromSession: ({ document, log, settings, audioAsset }) => {
+    // 恢复是"装回快照"，不是一次编辑：不写日志、不选中、播放头归零
+    set({
+      document,
+      log,
+      replay: computeReplay(document, log),
+      audioAsset,
+      selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [] },
+      wordCursor: null,
+      playback: { ...get().playback, isPlaying: false, playheadMs: 0 },
+    })
+    useSettingsStore.getState().hydrate(settings)
   },
 
   nudgeLine: (lineId, deltaMs) => {

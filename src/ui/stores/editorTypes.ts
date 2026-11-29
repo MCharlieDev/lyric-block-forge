@@ -2,6 +2,7 @@ import type {
   AudioAsset, LyricDocument, OperationKind, OperationLog,
   OperationLogFilter, ReplayState, ValidationIssue, WordSegment,
 } from '@core'
+import type { AppSettings } from './settingsStore'
 
 /** 日志面板的页签。 */
 export type LogTab =
@@ -133,6 +134,20 @@ export interface EditorState {
    * @param asset 音频资源；传 `null` 表示卸载
    */
   attachAudio: (asset: AudioAsset | null) => void
+  /**
+   * 用本地会话整体替换当前状态（启动恢复专用）。
+   *
+   * 与 {@link importDocument} 的区别：不解析、不追加日志、不选中任何行，
+   * 只是把持久化的四份数据原样装回去；回放按恢复的文档 + 日志重算。
+   *
+   * @param input 会话快照
+   */
+  hydrateFromSession: (input: {
+    document: LyricDocument
+    log: OperationLog
+    settings: AppSettings
+    audioAsset: AudioAsset | null
+  }) => void
 
   /**
    * 拖动**已打轴**的行：整行平移 `deltaMs`。

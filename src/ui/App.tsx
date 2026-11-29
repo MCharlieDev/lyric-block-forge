@@ -6,6 +6,7 @@ import { useDialogFocusTrap } from './hooks/useDialogFocusTrap'
 import { useEditorHotkeys } from './hooks/useEditorHotkeys'
 import { useFileDropImport } from './hooks/useFileDropImport'
 import { ThreeColumnLayout } from './layout/ThreeColumnLayout'
+import { useSessionPersistence } from './persistence/useSessionPersistence'
 import { TextImportDialog } from './components/TextImportDialog'
 import { TopBarActions } from './components/TopBarActions'
 import { ToastHost } from './components/ToastHost'
@@ -39,11 +40,13 @@ function describeError(error: unknown): string {
  * - 右：三个纯图标（导入 / 导出 / 设置），桌面与窄屏共用 `TopBarActions`，
  *   窄屏不再单独维护 `⋯` 菜单。
  */
-export function App() {
+export function App() { // dsh-skip-func-length
   const adapters = useAdapters()
   useAudioPlayback()
   useEditorHotkeys()
   useDialogFocusTrap()
+  // 启动恢复 + 变更自动保存；恢复未完成时组件照常渲染（保存器在内部保持沉默）
+  useSessionPersistence()
   const doc = useEditorStore((state) => state.document)
   const replay = useEditorStore((state) => state.replay)
   // 顶栏行数与导出都必须以"可见行"为准：被删除的行不该出现在计数与导出文件里
