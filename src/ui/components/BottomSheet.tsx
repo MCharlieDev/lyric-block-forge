@@ -136,6 +136,10 @@ export function BottomSheet({
   /** `dragY` 的镜像：测量基准顶时需要读当前位移，但事件回调里 state 可能滞后 */
   const dragYRef = useRef(0)
   const panelRef = useRef<HTMLDivElement | null>(null)
+  /** 把手区容器：高度要从可见高度里扣掉，`data-sheet-body` 才能恰好填满可见区 */
+  const headerRef = useRef<HTMLDivElement | null>(null)
+  /** 把手区实测高度；测量前按 44 兜底（把手 30 + 收起按钮余量） */
+  const [headerHeight, setHeaderHeight] = useState(0)
   const geometryRef = useRef<SheetGeometry>({ baseTop: 0, height: 0 })
   const stopsRef = useRef<number[]>([0])
 
@@ -160,7 +164,28 @@ export function BottomSheet({
     }
   }, [open, defaultStop])
 
+  // 把手高度会随字体 / 安全区微变，用 ResizeObserver 跟住；测量前用 44 兜底。
+  useLayoutEffect(() => {
+    if (!open) return
+    const header = headerRef.current
+    if (header === null) return
+    const sync = (): void => setHeaderHeight(header.offsetHeight)
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(header)
+    return () => observer.disconnect()
+  }, [open])
+
   if (!open) return null
+
+  // 滚动区只占「当前可见的那一段」：面板高固定 80vh，下滑只是 translateY，
+  // 若 body 仍按 flex-1 撑满 80vh − 把手，低档位下最后几项会落在屏幕外，
+  // 滚动条比例也与可见区不符。这里按 dragY 实时收缩 body 高度（拖动中同样跟手）。
+  // 测量前 geometry 为 0，用 0.8 * innerHeight 兜底。
+  const panelH = geometryRef.current.height || window.innerHeight * 0.8
+  const headerH = headerHeight > 0 ? headerHeight : 44
+  const visibleH = Math.max(0, panelH - dragY)
+  const bodyH = Math.max(0, Math.round(visibleH - headerH))
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     startYRef.current = event.clientY
@@ -223,7 +248,7 @@ export function BottomSheet({
           transition: dragging ? 'none' : 'transform 200ms ease-out',
         }}
       >
-        <div className="relative shrink-0">
+        <div ref={headerRef} className="relative shrink-0">
           <div
             data-sheet-handle
             className="flex cursor-grab touch-none justify-center py-3 active:cursor-grabbing"
@@ -246,7 +271,8 @@ export function BottomSheet({
         </div>
         <div
           data-sheet-body
-          className={fill ? 'flex min-h-0 flex-1 flex-col' : 'flex-1 overflow-y-auto p-4'}
+          className={fill ? 'flex min-h-0 flex-none flex-col' : 'flex-none overflow-y-auto p-4'}
+          style={{ height: bodyH }}
         >
           {children}
         </div>

@@ -1,4 +1,5 @@
 // harness/tests/BV.mjs — 从 run.mjs tests 区整体搬出（文件树重构 · 轮 4 · B6），函数体逐字未改。
+import fs from 'node:fs'
 import { J, ev, sleep } from '../lib/cdp.mjs'
 import { assert } from '../lib/app.mjs'
 import { dragSheetDown, moveTo, pressAt, releaseAt } from '../lib/gestures.mjs'
@@ -765,6 +766,118 @@ export default async function testBV(cdp, checks) {
         expectedActive: sl1Next,
         X: X_N,
       }),
+    )
+
+    // BV.o / BV.p / BV.q：滚动视口高度跟随可见区（data-sheet-body 固定高 = 面板高 − dragY − 把手高）
+    const SHOT_DIR = 'harness/.tmp/shots-sheet-scroll'
+    // 留档截图：375×667 三档各一张，用于人工确认最低档也能滚到最后一条
+    const shoot = async (name) => {
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
+      fs.mkdirSync(SHOT_DIR, { recursive: true })
+      fs.writeFileSync(`${SHOT_DIR}/${name}.png`, Buffer.from(data, 'base64'))
+    }
+    /**
+     * 读抽屉滚动几何：body 高度 / 把手高 / 当前 dragY（由 computed transform 反解）/
+     * 列表滚到底后最后一行的底边与指针命中。列表会在读取时被滚到最底，供可达性断言。
+     */
+    const readScrollGeo = async () =>
+      ev(
+        cdp,
+        `(function(){
+          var panel = document.querySelector('[data-sheet-panel]');
+          var slot = document.querySelector('[data-sheet-slot]');
+          var bar = document.querySelector('[data-mobile-toolbar]');
+          var body = document.querySelector('[data-sheet-body]');
+          var list = document.querySelector('[data-log-list]');
+          var handle = document.querySelector('[data-sheet-handle]');
+          if (panel === null || slot === null || bar === null || body === null || list === null) return null;
+          var pr = panel.getBoundingClientRect();
+          var sr = slot.getBoundingClientRect();
+          var tr = bar.getBoundingClientRect();
+          var br = body.getBoundingClientRect();
+          var headerH = handle === null || handle.parentElement === null ? 0 : handle.parentElement.offsetHeight;
+          var transform = getComputedStyle(panel).transform;
+          var dragY = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m42;
+          list.scrollTop = list.scrollHeight;
+          var rows = list.querySelectorAll('li');
+          var row = rows.length === 0 ? null : rows[rows.length - 1];
+          var rb = row === null ? null : row.getBoundingClientRect();
+          var hit = row === null ? null : document.elementFromPoint(
+            Math.round(rb.left + rb.width / 2),
+            Math.round(rb.top + rb.height / 2)
+          );
+          return {
+            panelH: pr.height,
+            panelTop: pr.top,
+            panelBottom: pr.bottom,
+            slotBottom: sr.bottom,
+            toolbarTop: tr.top,
+            bodyH: br.height,
+            headerH: headerH,
+            dragY: dragY,
+            listScrollH: list.scrollHeight,
+            listClientH: list.clientHeight,
+            maxScroll: list.scrollHeight - list.clientHeight,
+            applied: list.scrollTop,
+            rowBottom: rb === null ? null : rb.bottom,
+            hitInRow: hit !== null && row !== null && row.contains(hit),
+            hitInToolbar: hit !== null && bar.contains(hit)
+          };
+        })()`,
+      )
+
+    // 从「操作」抽屉切回日志抽屉（defaultStop = full），全展开档
+    await closeAnySheet()
+    await clickToolbar('日志')
+    await sleep(350) // 抽屉展开是 CSS 过渡，全展开几何必须在动画结束后取样
+    const fullScroll = await readScrollGeo()
+    await shoot('BV.o-full')
+    assert(
+      checks,
+      'BV.o 全展开档：body 高 ≈ 面板高 − 把手高（±2），列表可滚且滚到底最后一行底边 <= 面板底边 +1',
+      fullScroll !== null &&
+        fullScroll.headerH > 0 &&
+        Math.abs(fullScroll.bodyH - (fullScroll.panelH - fullScroll.headerH)) <= 2 &&
+        fullScroll.maxScroll > 0 &&
+        fullScroll.applied > 0 &&
+        fullScroll.rowBottom <= fullScroll.panelBottom + 1,
+      J(fullScroll),
+    )
+
+    // BV.p：拖到第二档（时间轴卡片底边档，≈ 253px）
+    const midSnap = await dragSheetDown(cdp, 253)
+    const midScroll = await readScrollGeo()
+    await shoot('BV.p-mid')
+    assert(
+      checks,
+      'BV.p 中间档：body 高 ≈ 面板高 − dragY − 把手高（±2），列表仍可滚且最后一行底边 <= 可见底边 +1',
+      midSnap.dragged === true &&
+        midScroll !== null &&
+        midScroll.dragY > 100 &&
+        midScroll.dragY < 320 &&
+        Math.abs(midScroll.bodyH - (midScroll.panelH - midScroll.dragY - midScroll.headerH)) <= 2 &&
+        midScroll.listScrollH > midScroll.listClientH &&
+        midScroll.applied > 0 &&
+        midScroll.rowBottom <= midScroll.slotBottom + 1,
+      J({ midSnap, midScroll }),
+    )
+
+    // BV.q：再下滑一档到最低档（30vh，≈ 349px）
+    const lowSnap = await dragSheetDown(cdp, 96)
+    const lowScroll = await readScrollGeo()
+    await shoot('BV.q-low')
+    assert(
+      checks,
+      'BV.q 最低档：body 高 > 0，滚到底最后一行底边 <= 可见底边 +1 且行中心可被指针命中',
+      lowSnap.dragged === true &&
+        lowScroll !== null &&
+        lowScroll.dragY > midScroll.dragY + 40 &&
+        lowScroll.bodyH > 0 &&
+        Math.abs(lowScroll.bodyH - (lowScroll.panelH - lowScroll.dragY - lowScroll.headerH)) <= 2 &&
+        lowScroll.rowBottom <= lowScroll.slotBottom + 1 &&
+        lowScroll.hitInRow === true &&
+        lowScroll.hitInToolbar === false,
+      J({ lowSnap, lowScroll }),
     )
 
     // 收尾：收起抽屉，避免影响后续组
