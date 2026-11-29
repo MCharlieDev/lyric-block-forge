@@ -20,6 +20,14 @@ const SESSION_ID = 'current'
 /** 当前写出的会话格式版本；只写不校（读到时版本不认识按「无会话」处理） */
 const FORMAT_VERSION = 1
 
+/** 单条音频落库上限：超过 40 MB 只存元数据，避免一段大文件吃光配额。 */
+export const AUDIO_STORE_MAX_BYTES = 40 * 1024 * 1024
+
+/** 该大小的音频是否写进库；等于上限仍写入（边界可断言）。 */
+export function shouldStoreAudio(sizeBytes: number): boolean {
+  return sizeBytes <= AUDIO_STORE_MAX_BYTES
+}
+
 /** 库里保存的音频元数据（不含 blob 本身）。 */
 export interface SessionAudioMeta {
   id: string
@@ -28,6 +36,8 @@ export interface SessionAudioMeta {
   durationMs: number
   sizeBytes: number
   fingerprint: string | null
+  /** 本次是否真的把 blob 写进了库；缺省视为 `true`（兼容旧记录）。 */
+  storedAudio?: boolean
 }
 
 /** `session` store 的固定主键记录。 */

@@ -272,6 +272,111 @@ export default async function testSA(cdp, checks) {
     `checked=${J(checkedG)} auto=${J(autoRestored)} silent=${J(silent)} want=${lineCount}/${timeG}/${logG}`,
   )
 
+  // SA.g 把开关写成了 true；先关掉，后面 SA.i / SA.j 才能看到询问弹窗
+  await ev(cdp, `__lrc.updateSettings({ sessionRestoreAuto: false })`)
+  await sleep(950)
+
+  // ---- SA.h 音频体积阈值：纯函数边界直接断言 ----
+  const boundary = await ev(
+    cdp,
+    `(async function () {
+      var es = performance.getEntriesByType('resource')
+      var url = null
+      for (var i = 0; i < es.length; i++) {
+        if (es[i].name.indexOf('/persistence/sessionStore.ts') >= 0) { url = es[i].name; break }
+      }
+      if (!url) return null
+      var mod = await import(url)
+      var limit = 40 * 1024 * 1024
+      return {
+        max: mod.AUDIO_STORE_MAX_BYTES,
+        atLimit: mod.shouldStoreAudio(limit),
+        overLimit: mod.shouldStoreAudio(limit + 1),
+      }
+    })()`,
+  )
+  assert(
+    checks,
+    'SA.h 音频体积阈值：40MB 整可落库，多 1 字节即拒绝',
+    boundary !== null &&
+      boundary.max === 40 * 1024 * 1024 &&
+      boundary.atLimit === true &&
+      boundary.overLimit === false,
+    `boundary=${J(boundary)}`,
+  )
+
+  // ---- SA.i 超限会话：只存元数据，刷新后歌词恢复、音频不加载、出现提示 ----
+  const idI = (await ev(cdp, '__lrc.ids()'))[0]
+  await ev(cdp, `__lrc.store.getState().stampLine(${J(idI)}, 41230)`)
+  // 挂一个 41MB 的假资产：保存器应跳过 blob，并把 storedAudio 记为 false
+  await ev(
+    cdp,
+    `__lrc.store.getState().attachAudio({
+      id: 'oversize-audio',
+      source: { kind: 'object-url', uri: 'blob:fake-oversize', name: 'huge.wav', mimeType: 'audio/wav', sizeBytes: 41 * 1024 * 1024 },
+      durationMs: 60000, sampleRate: 44100, channelCount: 2,
+      waveformCacheKey: null, fingerprint: null, analysis: null,
+    })`,
+  )
+  const timeI = (await ev(cdp, `__lrc.times(${J(idI)})`))[0]
+  const logI = await ev(cdp, '__lrc.logLen()')
+  await sleep(950)
+  const summaryI = await readSessionSummary(cdp)
+  await reload(cdp)
+  await answerRestore(cdp, 'ok')
+  const oversize = await waitFor(
+    cdp,
+    `(function () {
+      var hint = document.querySelector('[data-audio-oversize-hint]')
+      if (!hint || hint.getClientRects().length === 0) return null
+      if (__lrc.state().audioAsset !== null) return null
+      if (__lrc.times(${J(idI)})[0] !== ${timeI}) return null
+      if (__lrc.logLen() !== ${logI}) return null
+      return { lines: __lrc.ids().length, time: __lrc.times(${J(idI)})[0], logLen: __lrc.logLen(), audio: __lrc.state().audioAsset }
+    })()`,
+    8000,
+  )
+  assert(
+    checks,
+    'SA.i 超限音频：只存元数据，刷新后歌词恢复、音频不加载且有提示',
+    summaryI !== null &&
+      summaryI.audio !== null &&
+      summaryI.audio.storedAudio === false &&
+      oversize !== null &&
+      oversize.lines === lineCount,
+    `summary=${J(summaryI)} oversize=${J(oversize)} want=${lineCount}/${timeI}/${logI}`,
+  )
+
+  // ---- SA.j 恢复弹窗默认焦点：落在「恢复」而非「重新开始」 ----
+  await reload(cdp)
+  const focusedJ = await waitFor(
+    cdp,
+    `(function () {
+      var ok = document.querySelector('[data-confirm-dialog][aria-label="恢复上次的工程？"] [data-confirm-ok]')
+      if (!ok) return null
+      return document.activeElement === ok ? true : null
+    })()`,
+    8000,
+  )
+  const focusStyleJ = await ev(
+    cdp,
+    `(function () {
+      var ok = document.querySelector('[data-confirm-dialog][aria-label="恢复上次的工程？"] [data-confirm-ok]')
+      if (!ok) return null
+      var s = getComputedStyle(ok)
+      return { outlineStyle: s.outlineStyle, focusVisible: ok.matches(':focus-visible') }
+    })()`,
+  )
+  await answerRestore(cdp, 'ok')
+  assert(
+    checks,
+    'SA.j 恢复弹窗默认焦点：落在「恢复」且焦点可见',
+    focusedJ === true &&
+      focusStyleJ !== null &&
+      (focusStyleJ.focusVisible === true || focusStyleJ.outlineStyle !== 'none'),
+    `focused=${J(focusedJ)} style=${J(focusStyleJ)}`,
+  )
+
   // 收尾：把精度与启动开关恢复默认。设置经 localStorage 跨 run 残留（本组常被单跑），
   // 不恢复会让下一轮 X 组「默认 timestampPrecisionMs=1」读到 10，或让本轮 SA.b 直接静默恢复。
   await ev(cdp, `__lrc.updateSettings({ timestampPrecisionMs: 1, sessionRestoreAuto: false })`)

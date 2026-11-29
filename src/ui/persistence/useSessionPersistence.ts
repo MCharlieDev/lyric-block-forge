@@ -9,6 +9,7 @@ import {
   loadSession,
   saveAudioBlob,
   saveSession,
+  shouldStoreAudio,
   takeStagedAudioBlob,
   type SessionRecord,
 } from './sessionStore'
@@ -45,6 +46,8 @@ async function writeSessionFromStores(): Promise<void> {
             durationMs: asset.durationMs,
             sizeBytes: asset.source.sizeBytes ?? 0,
             fingerprint: asset.fingerprint,
+            // 超限时只留元数据：下次启动靠这个标记跳过 blob 读取并给出提示
+            storedAudio: shouldStoreAudio(asset.source.sizeBytes ?? 0),
           },
   }
   await saveSession(record)
@@ -58,6 +61,8 @@ async function writeSessionFromStores(): Promise<void> {
  */
 async function writeAudioBlob(asset: AudioAsset | null): Promise<void> {
   if (asset === null) return
+  // 超限音频不落 blob：库记录照写，避免整条记录被一段大文件拖死
+  if (!shouldStoreAudio(asset.source.sizeBytes ?? 0)) return
   try {
     const id = asset.id
     if ((await loadAudioBlob(id)) !== null) return
@@ -103,6 +108,8 @@ export function useSessionPersistence(): {
   pendingRestore: PendingRestore | null
   restoreSession: () => Promise<void>
   discardSession: () => Promise<void>
+  /** 恢复回来的音频超限未落库：界面据此提示重新选择音频。 */
+  audioOversizeHint: boolean
 } {
   const adapters = useAdapters()
   const [hydrated, setHydrated] = useState(false)
@@ -113,13 +120,17 @@ export function useSessionPersistence(): {
   const recordRef = useRef<SessionRecord | null>(null)
   // 「重新开始」清库后到首次真实变更之间不许回写，否则刷新又把空文档写回去
   const savingEnabledRef = useRef(true)
+  const [audioOversizeHint, setAudioOversizeHint] = useState(false)
 
   /** 把一条库记录整体装回 store（音频按需重建）。 */
   const applyRecord = useCallback(
     async (record: SessionRecord): Promise<void> => {
       let document = record.document
       let audioAsset: AudioAsset | null = null
-      if (record.audio !== null) {
+      // 旧记录没有该字段：缺省按「已存」处理
+      const audioStored = record.audio !== null && record.audio.storedAudio !== false
+      setAudioOversizeHint(record.audio !== null && record.audio.storedAudio === false)
+      if (record.audio !== null && audioStored) {
         const blob = await loadAudioBlob(record.audio.id)
         if (blob !== null) {
           const uri = URL.createObjectURL(blob)
@@ -228,6 +239,7 @@ export function useSessionPersistence(): {
   const discardSession = useCallback(async (): Promise<void> => {
     recordRef.current = null
     await clearSession()
+    setAudioOversizeHint(false)
     savingEnabledRef.current = false
     hydratedRef.current = true
     setPendingRestore(null)
@@ -256,6 +268,8 @@ export function useSessionPersistence(): {
       const audioId = state.audioAsset?.id ?? null
       if (audioId !== (prev.audioAsset?.id ?? null)) {
         if (!hydratedRef.current) return
+        // 换了新的音频文件：超限提示不再成立
+        if (audioId !== null) setAudioOversizeHint(false)
         savingEnabledRef.current = true
         void writeAudioBlob(state.audioAsset)
         scheduleSave()
@@ -296,5 +310,5 @@ export function useSessionPersistence(): {
     }
   }, [])
 
-  return { hydrated, pendingRestore, restoreSession, discardSession }
+  return { hydrated, pendingRestore, restoreSession, discardSession, audioOversizeHint }
 }

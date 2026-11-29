@@ -48,7 +48,8 @@ export function App() { // dsh-skip-func-length
   useEditorHotkeys()
   useDialogFocusTrap()
   // 启动恢复 + 变更自动保存；恢复未完成时组件照常渲染（保存器在内部保持沉默）
-  const { pendingRestore, restoreSession, discardSession } = useSessionPersistence()
+  const { pendingRestore, restoreSession, discardSession, audioOversizeHint } =
+    useSessionPersistence()
   const doc = useEditorStore((state) => state.document)
   const replay = useEditorStore((state) => state.replay)
   // 顶栏行数与导出都必须以"可见行"为准：被删除的行不该出现在计数与导出文件里
@@ -260,6 +261,16 @@ export function App() { // dsh-skip-func-length
           />
         </div>
       </header>
+
+      {/* 音频超限未落库：恢复出了歌词但音频是空的，必须显式告知 */}
+      {audioOversizeHint ? (
+        <div
+          data-audio-oversize-hint
+          className="flex shrink-0 items-center border-b border-amber-500/30 bg-amber-500/10 px-4 py-1 text-[11px] text-amber-300"
+        >
+          音频超过 40 MB，未随工程保存，请重新选择音频文件
+        </div>
+      ) : null}
 
       <main className="min-h-0 flex-1">
         <ThreeColumnLayout />

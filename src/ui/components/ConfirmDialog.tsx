@@ -47,16 +47,16 @@ export function ConfirmDialog({
   onDontAsk,
   closeOnEscape = true,
 }: ConfirmDialogProps) {
-  const cancelRef = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   // 勾选框是弹窗内临时态：默认不勾，取消 / Esc 不写设置
   const [dontAsk, setDontAsk] = useState(false)
 
-  // 打开时聚焦「取消」而非确认键（避免 Enter 误触数据丢失），关闭时把焦点还给触发按钮
+  // 打开时聚焦确认键（主操作），取消键不自动聚焦；只在挂载时聚焦一次，关闭时把焦点还给触发按钮
   useEffect(() => {
     restoreFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
-    cancelRef.current?.focus()
+    confirmRef.current?.focus()
     return () => restoreFocusRef.current?.focus()
   }, [])
 
@@ -99,7 +99,6 @@ export function ConfirmDialog({
         ) : null}
         <div className="mt-4 flex items-center justify-end gap-2">
           <button
-            ref={cancelRef}
             type="button"
             data-confirm-cancel=""
             onClick={onCancel}
@@ -108,6 +107,7 @@ export function ConfirmDialog({
             {cancelLabel}
           </button>
           <button
+            ref={confirmRef}
             type="button"
             data-confirm-ok=""
             onClick={() => {
@@ -115,7 +115,7 @@ export function ConfirmDialog({
               if (dontAsk && onDontAsk) onDontAsk(true)
               onConfirm()
             }}
-            className="rounded border border-accent bg-accent/20 px-2 py-0.5 text-[11px] text-accent transition-colors enabled:hover:bg-accent/30"
+            className="rounded border border-accent bg-accent/20 px-2 py-0.5 text-[11px] text-accent transition-colors enabled:hover:bg-accent/30 focus:outline focus:outline-2 focus:outline-offset-1 focus:outline-accent/70"
           >
             {confirmLabel}
           </button>
