@@ -813,6 +813,91 @@ const BOOTSTRAP = `
         }
         return false;
       },
+      // ================== BX / BY：列表全选 + 拖拽时间戳实时预览 ==================
+      lineRowEl: function (id) { return document.querySelector('li[data-line-row="' + id + '"]'); },
+      lineCheckboxEl: function (id) {
+        var row = api.lineRowEl(id);
+        return row ? row.querySelector('input[type="checkbox"][data-line-select="' + id + '"]') : null;
+      },
+      lineCheckboxState: function (id) {
+        var el = api.lineCheckboxEl(id);
+        return el ? { checked: el.checked, indeterminate: el.indeterminate } : null;
+      },
+      lineCheckboxRect: function (id) {
+        var el = api.lineCheckboxEl(id);
+        if (!el) return null;
+        // 热区是 checkbox 的 label（24×24），视觉盒只有 16×16
+        var r = (el.parentElement || el).getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      },
+      clickLineCheckbox: function (id) {
+        var el = api.lineCheckboxEl(id);
+        if (!el) return false;
+        el.click();
+        return true;
+      },
+      lineRowRect: function (id) {
+        var row = api.lineRowEl(id);
+        return row ? api._rectOf(row) : null;
+      },
+      selectHeaderEl: function () { return document.querySelector('[data-line-select-header]'); },
+      selectHeaderRect: function () { return api._rectOf(api.selectHeaderEl()); },
+      selectAllEl: function () { return document.querySelector('input[data-line-select-all]'); },
+      selectAllState: function () {
+        var el = api.selectAllEl();
+        return el ? { checked: el.checked, indeterminate: el.indeterminate } : null;
+      },
+      clickSelectAll: function () { var el = api.selectAllEl(); if (!el) return false; el.click(); return true; },
+      panelScroller: function () {
+        var row = document.querySelector('li[data-line-row]');
+        if (!row) return null;
+        var ul = row.parentElement;
+        return ul ? ul.parentElement : null;
+      },
+      panelScrollInfo: function () {
+        var sc = api.panelScroller();
+        if (!sc) return null;
+        return { scrollTop: sc.scrollTop, maxTop: sc.scrollHeight - sc.clientHeight };
+      },
+      setPanelScrollTop: function (top) {
+        var sc = api.panelScroller();
+        if (!sc) return false;
+        sc.scrollTop = top;
+        return sc.scrollTop;
+      },
+      rowTextMetrics: function (id) {
+        var row = api.lineRowEl(id);
+        if (!row) return null;
+        var t = row.querySelector('span.truncate') || row.querySelector('[role="button"]');
+        if (!t) return null;
+        return { scrollWidth: t.scrollWidth, clientWidth: t.clientWidth };
+      },
+      /** 时间轴块内所见的时间码文本（[data-preview-time]） */
+      previewText: function (id) {
+        var el = api.block(id);
+        if (!el) return null;
+        var s = el.querySelector('[data-preview-time]');
+        return s ? (s.textContent || '').trim() : null;
+      },
+      /** 列表行时间列的全部文本 */
+      rowTimes: function (id) {
+        var row = api.lineRowEl(id);
+        if (!row) return [];
+        var nodes = row.querySelectorAll('[data-preview-time]');
+        var out = [];
+        for (var i = 0; i < nodes.length; i++) out.push((nodes[i].textContent || '').trim());
+        return out;
+      },
+      rowFirstTime: function (id) { var a = api.rowTimes(id); return a.length ? a[0] : null; },
+      roleButtonCount: function (id) {
+        var row = api.lineRowEl(id);
+        return row ? row.querySelectorAll('[role="button"]').length : -1;
+      },
+      /** 焦点是否停在某行的 checkbox 上 */
+      focusIsLineCheckbox: function (id) {
+        var el = api.lineCheckboxEl(id);
+        return !!el && document.activeElement === el;
+      },
       settingsEmpty: function () { return document.querySelector('[data-settings-empty]') !== null; }
     };
     window.__lrc = api;
@@ -6198,6 +6283,8 @@ async function testBV(cdp, checks) {
   const NARROW = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true }
   const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }
 
+
+
   try {
     await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
     await sleep(250)
@@ -7296,6 +7383,354 @@ async function testBW(cdp, checks) {
   }
 }
 
+/** `mm:ss.mmm` → 毫秒；解析失败返回 null（仅测试内使用）。 */
+function timecodeMs(text) {
+  const m = /^(\d+):(\d{2})\.(\d{3})$/.exec(String(text == null ? '' : text).trim())
+  if (!m) return null
+  return (Number(m[1]) * 60 + Number(m[2])) * 1000 + Number(m[3])
+}
+
+// BX. 歌词列表行首多选框 + 表头全选（桌面 / 移动共用同一组件）
+async function testBX(cdp, checks) {
+  const ids = await ev(cdp, '__lrc.ids()')
+  const [v0, v1, v2, v3] = ids
+  const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }
+  const NARROW = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true }
+
+  // BX.a 初始三字段空、表头 unchecked / 非 indeterminate
+  const selA = await ev(cdp, '__lrc.sel()')
+  const headA = await ev(cdp, '__lrc.selectAllState()')
+  assert(
+    checks,
+    'BX.a 初始三字段空、表头 unchecked / 非 indeterminate',
+    selA.lineIds.length === 0 && selA.activeLineId === null && selA.anchorLineId === null &&
+      headA !== null && headA.checked === false && headA.indeterminate === false,
+    J({ selA, headA }),
+  )
+
+  // BX.b 光标在 v0（lineIds 空）：点第 2 行 checkbox 只新增 v1，active/anchor 仍是 v0
+  await ev(cdp, `__lrc.store.getState().setCursorOnly(${J(v0)})`)
+  await sleep(30)
+  await ev(cdp, `__lrc.clickLineCheckbox(${J(v1)})`)
+  await sleep(30)
+  const selB = await ev(cdp, '__lrc.sel()')
+  assert(
+    checks,
+    'BX.b 勾第 2 行 → lineIds=[v1]、active/anchor 仍 v0',
+    eq(selB.lineIds, [v1]) && selB.activeLineId === v0 && selB.anchorLineId === v0,
+    J(selB),
+  )
+
+  // BX.c 再勾第 4 行 → [v1,v3]、active 仍 v0、表头 indeterminate
+  await ev(cdp, `__lrc.clickLineCheckbox(${J(v3)})`)
+  await sleep(30)
+  const selC = await ev(cdp, '__lrc.sel()')
+  const headC = await ev(cdp, '__lrc.selectAllState()')
+  assert(
+    checks,
+    'BX.c 再勾第 4 行 → [v1,v3]、active 仍 v0、表头 indeterminate',
+    eq(selC.lineIds, [v1, v3]) && selC.activeLineId === v0 &&
+      headC.checked === false && headC.indeterminate === true,
+    J({ selC, headC }),
+  )
+
+  // BX.d 点表头 → lineIds 与可见行逐项相等、表头 checked、active 保留
+  await ev(cdp, '__lrc.clickSelectAll()')
+  await sleep(40)
+  const selD = await ev(cdp, '__lrc.sel()')
+  const headD = await ev(cdp, '__lrc.selectAllState()')
+  const visD = await ev(cdp, '__lrc.visibleIds()')
+  assert(
+    checks,
+    'BX.d 点表头 → lineIds=可见行、checked=true、active 保留',
+    eq(selD.lineIds, visD) && selD.activeLineId === v0 && headD.checked === true && headD.indeterminate === false,
+    J({ selD, headD, visD }),
+  )
+
+  // BX.e 再点表头 → 三字段全空、表头回 unchecked
+  await ev(cdp, '__lrc.clickSelectAll()')
+  await sleep(40)
+  const selE = await ev(cdp, '__lrc.sel()')
+  const headE = await ev(cdp, '__lrc.selectAllState()')
+  assert(
+    checks,
+    'BX.e 再点表头 → 三字段全空、回 unchecked',
+    selE.lineIds.length === 0 && selE.activeLineId === null && selE.anchorLineId === null &&
+      headE.checked === false && headE.indeterminate === false,
+    J({ selE, headE }),
+  )
+
+  // BX.f active=null（上一步已清空）时勾一行 → active/anchor 落到该行
+  await ev(cdp, `__lrc.clickLineCheckbox(${J(v2)})`)
+  await sleep(30)
+  const selF = await ev(cdp, '__lrc.sel()')
+  assert(
+    checks,
+    'BX.f active=null 时勾一行 → active/anchor 落到该行',
+    eq(selF.lineIds, [v2]) && selF.activeLineId === v2 && selF.anchorLineId === v2,
+    J(selF),
+  )
+
+  // BX.g 勾 2 行 + Delete → 一条 remove-line（scope 2 行），一次撤销复原
+  await ev(cdp, '__lrc.clearSel()')
+  await sleep(20)
+  await ev(cdp, `__lrc.clickLineCheckbox(${J(v0)})`)
+  await ev(cdp, `__lrc.clickLineCheckbox(${J(v1)})`)
+  await sleep(30)
+  const nG0 = await ev(cdp, '__lrc.logLen()')
+  await ev(cdp, '__lrc.blur()')
+  await keyPress(cdp, 'Delete', 'Delete', 46)
+  await sleep(60)
+  const nG1 = await ev(cdp, '__lrc.logLen()')
+  const lastG = await ev(cdp, '__lrc.last()')
+  const visG = await ev(cdp, '__lrc.visibleIds()')
+  await ev(cdp, '__lrc.store.getState().undoLastAction()')
+  await sleep(60)
+  const visG2 = await ev(cdp, '__lrc.visibleIds()')
+  assert(
+    checks,
+    'BX.g 勾 2 行 + Delete → 1 条 remove-line / scope 2 行 / 一次撤销复原',
+    nG1 === nG0 + 1 && lastG !== null && lastG.kind === 'remove-line' &&
+      eq(lastG.scope.lineIds.slice().sort(), [v0, v1].sort()) &&
+      !visG.includes(v0) && !visG.includes(v1) && visG2.includes(v0) && visG2.includes(v1),
+    `${nG0}->${nG1} ${J(lastG)} 删除后=${J(visG)} 撤销后=${J(visG2)}`,
+  )
+
+  // BX.h 全选 + Delete → 一条 remove-line 删 N 行，一次撤销全复原
+  const visH = await ev(cdp, '__lrc.visibleIds()')
+  await ev(cdp, '__lrc.clearSel()')
+  await ev(cdp, '__lrc.clickSelectAll()')
+  await sleep(40)
+  const nH0 = await ev(cdp, '__lrc.logLen()')
+  await ev(cdp, '__lrc.blur()')
+  await keyPress(cdp, 'Delete', 'Delete', 46)
+  await sleep(80)
+  const nH1 = await ev(cdp, '__lrc.logLen()')
+  const lastH = await ev(cdp, '__lrc.last()')
+  const visHAfter = await ev(cdp, '__lrc.visibleIds()')
+  await ev(cdp, '__lrc.store.getState().undoLastAction()')
+  await sleep(80)
+  const visHUndo = await ev(cdp, '__lrc.visibleIds()')
+  assert(
+    checks,
+    'BX.h 全选 + Delete → 1 条 remove-line 删 N 行、一次撤销全复原',
+    nH1 === nH0 + 1 && lastH !== null && lastH.kind === 'remove-line' &&
+      eq(lastH.scope.lineIds.slice().sort(), visH.slice().sort()) &&
+      visHAfter.length === 0 && eq(visHUndo.slice().sort(), visH.slice().sort()),
+    `${nH0}->${nH1} scope=${J(lastH && lastH.scope.lineIds)} 删除后=${J(visHAfter)} 撤销后=${J(visHUndo)}`,
+  )
+
+  // BX.i 窄屏 375：checkbox 热区 ≥24×24、行高与桌面一致、文本不溢出
+  // 行高取无字级 chip 的行（v1）：带 chip 的行在窄屏会换行，高度本来就会变，不能当基准
+  const h0 = await ev(cdp, `__lrc.lineRowRect(${J(v1)}).height`)
+  await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
+  await sleep(320)
+  const h1 = await ev(cdp, `__lrc.lineRowRect(${J(v1)}).height`)
+  const boxI = await ev(cdp, `__lrc.lineCheckboxRect(${J(v1)})`)
+  const mI0 = await ev(cdp, `__lrc.rowTextMetrics(${J(v0)})`)
+  const mI3 = await ev(cdp, `__lrc.rowTextMetrics(${J(v3)})`)
+  assert(
+    checks,
+    'BX.i 窄屏 375：热区 ≥24×24、行高不变、文本 scrollWidth ≤ clientWidth+1',
+    boxI !== null && boxI.width >= 24 && boxI.height >= 24 &&
+      Math.abs(h1 - h0) < 0.01 &&
+      mI0 !== null && mI0.scrollWidth <= mI0.clientWidth + 1 &&
+      mI3 !== null && mI3.scrollWidth <= mI3.clientWidth + 1,
+    J({ h0, h1, boxI, mI0, mI3 }),
+  )
+  await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
+  await sleep(320)
+
+  // BX.j 点 checkbox 后焦点停在 checkbox、wordCursor 不被改写
+  await ev(cdp, `__lrc.store.getState().setCursorOnly(${J(v0)})`)
+  await sleep(30)
+  const wcJ0 = await ev(cdp, '__lrc.store.getState().wordCursor')
+  const boxJ = await ev(cdp, `__lrc.lineCheckboxRect(${J(v2)})`)
+  const jx = Math.round(boxJ.left + boxJ.width / 2)
+  const jy = Math.round(boxJ.top + boxJ.height / 2)
+  await mouse(cdp, 'mousePressed', jx, jy, { buttons: 1 })
+  await sleep(20)
+  await mouse(cdp, 'mouseReleased', jx, jy, { buttons: 0 })
+  await sleep(80)
+  const focusedJ = await ev(cdp, `__lrc.focusIsLineCheckbox(${J(v2)})`)
+  const wcJ1 = await ev(cdp, '__lrc.store.getState().wordCursor')
+  const selJ = await ev(cdp, '__lrc.sel()')
+  assert(
+    checks,
+    'BX.j 点 checkbox 后焦点停在 checkbox、wordCursor 未改',
+    focusedJ === true && eq(wcJ0, wcJ1) && selJ.lineIds.includes(v2),
+    J({ focusedJ, wcJ0, wcJ1, selJ }),
+  )
+
+  // BX.k 结构锁：每个 li 恰好 1 个 role=button
+  const roleCounts = await ev(
+    cdp,
+    `(${J(ids)}).map(function (id) { return __lrc.roleButtonCount(id) })`,
+  )
+  assert(
+    checks,
+    'BX.k 每个 li 恰好 1 个 [role=button]',
+    roleCounts.every((count) => count === 1),
+    J(roleCounts),
+  )
+
+  // BX.l 列表滚到底后表头仍可见；回到顶部时表头不遮首行文本
+  for (let index = 0; index < 20; index += 1) {
+    await ev(cdp, `__lrc.addBlank('铺满${index}')`)
+  }
+  await sleep(260)
+  const info0 = await ev(cdp, '__lrc.panelScrollInfo()')
+  const head0 = await ev(cdp, '__lrc.selectHeaderRect()')
+  await ev(cdp, '__lrc.setPanelScrollTop(1000000)')
+  await sleep(140)
+  const info1 = await ev(cdp, '__lrc.panelScrollInfo()')
+  const head1 = await ev(cdp, '__lrc.selectHeaderRect()')
+  await ev(cdp, '__lrc.setPanelScrollTop(0)')
+  await sleep(140)
+  const rowL = await ev(cdp, `__lrc.lineRowRect(${J(v0)})`)
+  const head2 = await ev(cdp, '__lrc.selectHeaderRect()')
+  assert(
+    checks,
+    'BX.l 滚到底表头仍可见（top ±1）、顶部表头不遮首行文本',
+    info0 !== null && info1 !== null && info0.maxTop > 20 &&
+      Math.abs(info1.scrollTop - info0.maxTop) <= 1 &&
+      head0 !== null && head1 !== null && Math.abs(head1.top - head0.top) <= 1 &&
+      rowL !== null && head2 !== null && rowL.top >= head2.top + head2.height - 1,
+    J({ info0, info1, head0, head1, rowL, head2 }),
+  )
+}
+
+// BY. 拖拽中块内 / 列表时间戳实时跟随位移（只写 DOM 文本，零 React 重渲染）
+async function testBY(cdp, checks) {
+  const ids = await ev(cdp, '__lrc.ids()')
+  const [l0, l1, l2] = ids
+  const settings0 = await ev(cdp, '__lrc.settings()')
+  const ppms = await ev(cdp, '__lrc.ppms()')
+  const dx = Math.round(1500 * ppms)
+  const times0 = await ev(cdp, `__lrc.times(${J(l1)})`)
+  const base = times0[0]
+  const expectDelta = Math.round(dx / ppms)
+
+  try {
+    await ev(cdp, '__lrc.updateSettings({ snapEnabled: false })')
+    await sleep(40)
+
+    // BY.a 拖拽中（松手前）块内与列表时间码同值 = 原值 + delta
+    let midBlockA = null
+    let midRowA = null
+    await dragBlock(cdp, l1, dx, async () => {
+      midBlockA = await ev(cdp, `__lrc.previewText(${J(l1)})`)
+      midRowA = await ev(cdp, `__lrc.rowFirstTime(${J(l1)})`)
+    })
+    const msA = timecodeMs(midBlockA)
+    assert(
+      checks,
+      'BY.a 拖拽中块内与列表时间码同值 = 原值 + delta',
+      midBlockA !== null && midBlockA === midRowA && msA !== null &&
+        Math.abs(msA - (base + expectDelta)) <= 2,
+      `${fmt3(base)} -> ${midBlockA} / ${midRowA}（期望 Δ=${expectDelta}ms）`,
+    )
+
+    // BY.b 同一页再拖一次：前进后回到起点 → 文本回原值，无残留
+    const baseB = (await ev(cdp, `__lrc.times(${J(l1)})`))[0]
+    const pB = await ev(cdp, `__lrc.point(${J(l1)})`)
+    const xB = Math.round(pB.x)
+    const yB = Math.round(pB.y)
+    await mouse(cdp, 'mousePressed', xB, yB, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', xB + dx, yB, { buttons: 1, button: 'left' })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', xB, yB, { buttons: 1, button: 'left' })
+    await sleep(30)
+    const midBlockB = await ev(cdp, `__lrc.previewText(${J(l1)})`)
+    const midRowB = await ev(cdp, `__lrc.rowFirstTime(${J(l1)})`)
+    await mouse(cdp, 'mouseReleased', xB, yB, { buttons: 0 })
+    await sleep(60)
+    assert(
+      checks,
+      'BY.b 拖拽中换向回原处 → 文本回原值（无残留）',
+      midBlockB === fmt3(baseB) && midRowB === fmt3(baseB),
+      `${fmt3(baseB)} -> ${midBlockB} / ${midRowB}`,
+    )
+
+    // BY.c 松手提交后：块 / 列表都等于文档新值（非预览残留），日志只 +1
+    const nC0 = await ev(cdp, '__lrc.logLen()')
+    const beforeC = await ev(cdp, `__lrc.times(${J(l1)})`)
+    await dragBlock(cdp, l1, dx)
+    const afterC = await ev(cdp, `__lrc.times(${J(l1)})`)
+    const blockC = await ev(cdp, `__lrc.previewText(${J(l1)})`)
+    const rowC = await ev(cdp, `__lrc.rowFirstTime(${J(l1)})`)
+    const nC1 = await ev(cdp, '__lrc.logLen()')
+    assert(
+      checks,
+      'BY.c 松手提交 → 块 / 列表 = 文档新值，日志 +1',
+      afterC[0] !== beforeC[0] && blockC === fmt3(afterC[0]) && rowC === fmt3(afterC[0]) && nC1 === nC0 + 1,
+      `${fmt3(beforeC[0])} -> ${fmt3(afterC[0])} 块=${blockC} 列表=${rowC} log ${nC0}->${nC1}`,
+    )
+
+    // BY.d 拖拽中按 Esc → 文本回原值、文档未变（含松手后）
+    const nD0 = await ev(cdp, '__lrc.logLen()')
+    const beforeD = await ev(cdp, `__lrc.times(${J(l1)})`)
+    const pD = await ev(cdp, `__lrc.point(${J(l1)})`)
+    const xD = Math.round(pD.x)
+    const yD = Math.round(pD.y)
+    await mouse(cdp, 'mousePressed', xD, yD, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', xD + dx, yD, { buttons: 1, button: 'left' })
+    await sleep(30)
+    await keyPress(cdp, 'Escape', 'Escape', 27)
+    await sleep(70)
+    const blockD = await ev(cdp, `__lrc.previewText(${J(l1)})`)
+    const rowD = await ev(cdp, `__lrc.rowFirstTime(${J(l1)})`)
+    await mouse(cdp, 'mouseReleased', xD + dx, yD, { buttons: 0 })
+    await sleep(70)
+    const afterD = await ev(cdp, `__lrc.times(${J(l1)})`)
+    const nD1 = await ev(cdp, '__lrc.logLen()')
+    assert(
+      checks,
+      'BY.d 拖拽中 Esc → 文本回原值、文档未变',
+      blockD === fmt3(beforeD[0]) && rowD === fmt3(beforeD[0]) && eq(afterD, beforeD) && nD1 === nD0,
+      `${fmt3(beforeD[0])} -> ${blockD} / ${rowD}  times=${J(afterD)} log ${nD0}->${nD1}`,
+    )
+
+    // BY.e 多选拖 3 块 → 三块各自 = 各自原值 + 同一 delta；列表 3 行同步
+    await ev(cdp, '__lrc.updateSettings({ confirmMajorChange: false })')
+    await sleep(30)
+    await clickBlock(cdp, l0)
+    await clickBlock(cdp, l1, MOD.ctrl)
+    await clickBlock(cdp, l2, MOD.ctrl)
+    const basesE = await ev(
+      cdp,
+      `({ l0: __lrc.times(${J(l0)})[0], l1: __lrc.times(${J(l1)})[0], l2: __lrc.times(${J(l2)})[0] })`,
+    )
+    let midE = null
+    await dragBlock(cdp, l0, dx, async () => {
+      midE = await ev(
+        cdp,
+        `({ blocks: [__lrc.previewText(${J(l0)}), __lrc.previewText(${J(l1)}), __lrc.previewText(${J(l2)})],
+            rows: [__lrc.rowFirstTime(${J(l0)}), __lrc.rowFirstTime(${J(l1)}), __lrc.rowFirstTime(${J(l2)})] })`,
+      )
+    })
+    const expectedE = [basesE.l0 + expectDelta, basesE.l1 + expectDelta, basesE.l2 + expectDelta]
+    const sameDelta =
+      midE !== null && midE.blocks.every((text, index) => {
+        const ms = timecodeMs(text)
+        return ms !== null && Math.abs(ms - expectedE[index]) <= 2 && text === midE.rows[index]
+      })
+    assert(
+      checks,
+      'BY.e 多选拖 3 块 → 三块 / 三行同 delta 同步',
+      sameDelta,
+      J({ basesE, expectedE, midE }),
+    )
+  } finally {
+    await ev(
+      cdp,
+      `__lrc.updateSettings({ snapEnabled: ${settings0.snapEnabled}, confirmMajorChange: ${settings0.confirmMajorChange} })`,
+    )
+  }
+}
+
 const TESTS = [
   ['A', '多选拖动 → 一条 selection-offset 整组等量位移', testA],
   ['B', '拖动中零 store 写入', testB],
@@ -7373,6 +7808,8 @@ const TESTS = [
   ['BU', '移动端高度分割线：初始 58% / 拖拽跟手 / 双向 20% 夹紧 / 桌面不渲染', testBU],
   ['BV', '移动端日志抽屉：真实面板 / 单滚动容器 / 表头固定 / 触屏尺寸 / 筛选弹层与遮罩 / 30vh 不塌陷', testBV],
   ['BW', '移动端触屏手势：波形单指平移 / 滑条拇指拖动 / 双指缩放 / 页面不缩放 / 桌面零变化', testBW],
+  ['BX', '歌词列表行首多选框 + 表头全选（桌面 / 移动共用同一组件）', testBX],
+  ['BY', '拖拽中块内 / 列表时间戳实时跟随位移（零 React 重渲染）', testBY],
 ]
 
 async function main() {

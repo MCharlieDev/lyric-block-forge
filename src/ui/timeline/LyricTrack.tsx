@@ -25,6 +25,7 @@ import { deriveDisplayChips, type DisplayChip } from './displayChips'
 import { layoutRows, type RowLayoutItem } from './rowLayout'
 import { measureLineWidths } from './textMeasure'
 import { formatMiniTime, formatTimecode } from '../utils/format'
+import { beginTimePreview, endTimePreview, updateTimePreview } from '../utils/timePreview'
 import { adaptiveGridMs } from './timeMap'
 import { lineIsMovable, selectVisibleLines, useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -752,6 +753,8 @@ export function LyricTrack() {
       if (!session.dragging) {
         if (Math.abs(dx) < DRAG_THRESHOLD_PX) return
         session.dragging = true
+        // 真正进入拖动：开始实时改写块内 / 列表时间码（只写 DOM，不触发渲染）
+        beginTimePreview(session.moveLineIds)
       }
       const { offsetPx, snappedMs } = calculateSnapAndOffset(dx, session)
       const el = session.nodes.get(session.pressedLineId)
@@ -764,6 +767,11 @@ export function LyricTrack() {
         session.lineStartInner.style.transform = `translate3d(${-offsetPx}px, 0, 0)`
       }
       showGuide(snappedMs ?? session.pressedStartMs + offsetPx / snapshot.pixelsPerMs)
+      updateTimePreview(
+        snappedMs === null
+          ? Math.round(offsetPx / snapshot.pixelsPerMs)
+          : Math.round(snappedMs - session.pressedStartMs),
+      )
       return
     }
     // 字级拖动：只挪被按的那张字卡，不吸附、不参与行级位移
@@ -786,6 +794,8 @@ export function LyricTrack() {
       if (Math.abs(rawPx) < DRAG_THRESHOLD_PX) return
       session.dragging = true
       if (session.mode === 'blocked') return // 被阻止：只记「已拖动」，不产生视觉位移
+      // 真正进入拖动：开始实时改写块内 / 列表时间码（只写 DOM，不触发渲染）
+      beginTimePreview(session.moveLineIds)
       // 进入拖动态：抬升层级 + grabbing 光标
       for (const el of session.nodes.values()) {
         el.style.zIndex = '10'
@@ -795,6 +805,11 @@ export function LyricTrack() {
     if (session.mode === 'blocked') return
     const { offsetPx, snappedMs } = calculateSnapAndOffset(rawPx, session)
     moveNodes(session, offsetPx)
+    updateTimePreview(
+      snappedMs === null
+        ? Math.round(offsetPx / snapshot.pixelsPerMs)
+        : Math.round(snappedMs - session.pressedStartMs),
+    )
     if (snappedMs === null) hideGuide()
     else showGuide(snappedMs)
   }
@@ -882,13 +897,18 @@ export function LyricTrack() {
         snappedMs ?? session.pressedStartMs + Math.round(offsetPx / snapshot.pixelsPerMs)
       clearSessionStyles(session)
       if (Math.abs(targetMs - session.pressedStartMs) < DRAG_MIN_DELTA_MS) {
+        // 视为点击：预览文本弹回原位
+        endTimePreview(true)
         handleSelectBlock(session.pressedLineId, session.modifiers)
         return
       }
       if (targetMs < 0) {
+        endTimePreview(true)
         showToast('行首时间不能为负')
         return
       }
+      // 提交路径：真值交给 React 重渲染，这里只清预览缓存
+      endTimePreview(false)
       setLineStartWithPush(session.pressedLineId, targetMs)
       return
     }
@@ -934,7 +954,11 @@ export function LyricTrack() {
       // 单块未打轴：落点 = 原占位起点 + 位移，与原占位的差就是本次实际移动（保留既有语义，二.8）
       clearSessionStyles(session)
       const landedMs = Math.round(session.pressedStartMs + offsetPx / snapshot.pixelsPerMs)
-      if (Math.abs(landedMs - session.pressedStartMs) < DRAG_MIN_DELTA_MS) return
+      if (Math.abs(landedMs - session.pressedStartMs) < DRAG_MIN_DELTA_MS) {
+        endTimePreview(true)
+        return
+      }
+      endTimePreview(false)
       stampLine(session.pressedLineId, landedMs)
       // 单块提交后把选中推进到下一可见行
       selectNextVisibleLineAfterCommit(session.pressedLineId)
@@ -944,6 +968,7 @@ export function LyricTrack() {
     const deltaMs = Math.round(offsetPx / snapshot.pixelsPerMs)
     if (Math.abs(deltaMs) < DRAG_MIN_DELTA_MS) {
       clearSessionStyles(session)
+      endTimePreview(true)
       return
     }
 
@@ -951,6 +976,7 @@ export function LyricTrack() {
     // 块停在吸附落点等裁决。确认才撤样式 + 落一条 selection-offset，取消只撤样式（块弹回原位）。
     if (session.mode === 'multi' && useSettingsStore.getState().settings.confirmMajorChange) {
       moveNodes(session, offsetPx)
+      updateTimePreview(deltaMs)
       pendingMajorRef.current = { session, deltaMs, lines: collectMajorChangeLines(session.moveLineIds) }
       setMajorDialogOpen(true)
       return
@@ -958,6 +984,7 @@ export function LyricTrack() {
 
     // 先撤临时位移，与下面的提交合批：新位置直接由回放结果给出
     clearSessionStyles(session)
+    endTimePreview(false)
     // 单块 → 内部转 nudgeLine；多选 → 一条 selection-offset。共用同一口径
     moveLinesByOffset(session.moveLineIds, deltaMs)
     // 仅单块提交把选中推进到下一可见行；多选提交不动选区
@@ -981,6 +1008,7 @@ export function LyricTrack() {
     setMajorDialogOpen(false)
     if (pending === null) return
     clearSessionStyles(pending.session)
+    endTimePreview(false)
     moveLinesByOffset(pending.session.moveLineIds, pending.deltaMs)
   }
 
@@ -990,6 +1018,7 @@ export function LyricTrack() {
     pendingMajorRef.current = null
     setMajorDialogOpen(false)
     if (pending !== null) clearSessionStyles(pending.session)
+    endTimePreview(true)
   }
 
   /** 指针被系统收回（触屏取消、窗口失焦等）：放弃本次拖动，不写日志。 */
@@ -999,7 +1028,29 @@ export function LyricTrack() {
     dragRef.current = null
     restoreFollowAfterDrag(session)
     clearSessionStyles(session)
+    endTimePreview(true)
   }
+
+  /**
+   * Esc 取消拖拽：只在本次会话已越阈值（真正拖动）时生效。
+   * 与 pointercancel 同口径 —— 撤临时位移、预览文本弹回原文、不写日志。
+   */
+  const escCancelRef = useRef<(event: KeyboardEvent) => void>(() => {})
+  escCancelRef.current = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return
+    const session = dragRef.current
+    if (session === null || !session.dragging) return
+    event.preventDefault()
+    dragRef.current = null
+    restoreFollowAfterDrag(session)
+    clearSessionStyles(session)
+    endTimePreview(true)
+  }
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => escCancelRef.current(event)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const handleFrame = useCallback((frame: TimelineFrame) => {
     const plane = planeRef.current

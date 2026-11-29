@@ -268,7 +268,13 @@ export function LyricBlock({
       ) : (
         <>
           <span className="flex w-full items-center gap-1 truncate font-mono text-[10px] leading-none text-neutral-400">
-            <span className={isUntimed ? 'text-neutral-600' : 'text-neutral-300'}>
+            <span
+              className={isUntimed ? 'text-neutral-600' : 'text-neutral-300'}
+              // 拖拽实时预览标记：块内显示的就是首个时间戳，与 startMs 同源。
+              // 未打轴块显示 `--:--.---`，没有可偏移的基准值，故不参与预览。
+              data-preview-time={times.length > 0 ? '' : undefined}
+              data-base-ms={times.length > 0 ? times[0] : undefined}
+            >
               {times.length === 0 ? '--:--.---' : formatTimecode(times[0])}
             </span>
             {extraCount > 0 ? (

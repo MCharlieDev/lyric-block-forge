@@ -53,6 +53,7 @@ export function LyricBlockPanel() {
   // 直接订阅派生结果会每次返回新数组，导致无限重渲染
   const lines = useMemo(() => selectVisibleLines(document, replay), [document, replay])
   const activeLineId = useEditorStore((state) => state.selection.activeLineId)
+  const anchorLineId = useEditorStore((state) => state.selection.anchorLineId)
   // 订阅 lineIds 原始引用（store 变更时才换新数组），Set 派生放 useMemo：
   // 在 selector 里新建 Set 会每次返回新引用，导致无限重渲染
   const selectedLineIds = useEditorStore((state) => state.selection.lineIds)
@@ -62,9 +63,38 @@ export function LyricBlockPanel() {
   const setCursorOnly = useEditorStore((state) => state.setCursorOnly)
   const toggleLineSelection = useEditorStore((state) => state.toggleLineSelection)
   const selectLineRange = useEditorStore((state) => state.selectLineRange)
+  const setLineSelection = useEditorStore((state) => state.setLineSelection)
   const swapLineText = useEditorStore((state) => state.swapLineText)
   const removeLine = useEditorStore((state) => state.removeLine)
   const appendBlankLine = useEditorStore((state) => state.appendBlankLine)
+
+  // 当前渲染的全部可见行 ID（表头全选的集合来源）
+  const visibleIds = useMemo(() => lines.map((line) => line.id), [lines])
+  const selectedVisibleCount = useMemo(
+    () => lines.reduce((count, line) => (selectedLineIdSet.has(line.id) ? count + 1 : count), 0),
+    [lines, selectedLineIdSet],
+  )
+  const allSelected = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length
+  const someSelected = selectedVisibleCount > 0 && !allSelected
+  // 原生 indeterminate 只能通过属性写入，无法由 JSX 表达
+  const selectAllRef = useRef<HTMLInputElement | null>(null)
+  useEffect(() => {
+    if (selectAllRef.current !== null) selectAllRef.current.indeterminate = someSelected
+  }, [someSelected])
+
+  /** 行内多选框：纯勾选，不移动 active/anchor（active 为空时由 store 落到首个勾行）。 */
+  const toggleRowSelection = (lineId: string, checked: boolean) => {
+    const next = checked
+      ? [...selectedLineIds.filter((id) => id !== lineId), lineId]
+      : selectedLineIds.filter((id) => id !== lineId)
+    setLineSelection(next, activeLineId, anchorLineId)
+  }
+
+  /** 表头全选：勾上当前渲染的全部行；取消时三字段一并清空。 */
+  const toggleSelectAll = (checked: boolean) => {
+    if (checked) setLineSelection(visibleIds, activeLineId, anchorLineId)
+    else setLineSelection([], null, null)
+  }
 
   // 行节点表：键 = 行 ID，值 = 该行的**可聚焦元素**（role=button 文本热区）。
   // activeLineId 变化时据此定位目标行：既用于滚动居中，也用于把 DOM 焦点移过去。
@@ -192,6 +222,29 @@ export function LyricBlockPanel() {
           <span className="shrink-0 whitespace-nowrap text-[11px] text-neutral-500">共 {lines.length} 行</span>
         }
       >
+        {/*
+          表头：与行首多选框同列的 sticky 条。
+          放在滚动容器内、`<ul>` 之外 —— 既不是 `<li>`（不进 divide-y、不影响可见行索引），
+          又能在长列表滚动时贴住容器顶部。
+        */}
+        <div
+          data-line-select-header=""
+          className="sticky top-0 z-10 flex items-center gap-3 border-b border-divider/60 bg-panel py-1.5 pr-3"
+        >
+          <label className="flex h-6 w-6 shrink-0 items-center justify-center">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              data-line-select-all=""
+              aria-label="全选歌词行"
+              checked={allSelected}
+              onChange={(event) => toggleSelectAll(event.currentTarget.checked)}
+              className="h-4 w-4"
+            />
+          </label>
+          <span className="text-[11px] text-neutral-500">全选</span>
+        </div>
+
         <ul ref={listRef} className="divide-y divide-divider/60">
           {lines.map((line, index) => {
             const times = getReplayedLineTimes(replay, line.id)
@@ -206,6 +259,7 @@ export function LyricBlockPanel() {
             return (
               <li
                 key={line.id}
+                data-line-row={line.id}
                 className={`transition-colors ${
                   isActive ? 'bg-accent/10' : inSelection ? 'bg-accent/5' : 'hover:bg-white/5'
                 }`}
@@ -218,6 +272,21 @@ export function LyricBlockPanel() {
                   否则行处理器会先把选区拉回焦点行。
                 */}
                 <div className="flex items-start">
+                  {/*
+                    行首多选框：只增删选区，不移动 active/anchor（避免勾 5 行让空格打轴目标跳走）。
+                    mt-1.5 让 16px 的框在 36px 行高内与首行文本视觉居中。
+                  */}
+                  <label className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center">
+                    <input
+                      type="checkbox"
+                      data-line-select={line.id}
+                      aria-label={`选择第 ${index + 1} 行`}
+                      checked={inSelection}
+                      onChange={(event) => toggleRowSelection(line.id, event.currentTarget.checked)}
+                      onClick={(event) => event.stopPropagation()}
+                      className="h-4 w-4"
+                    />
+                  </label>
                   <div
                     role="button"
                     tabIndex={0}
@@ -266,7 +335,13 @@ export function LyricBlockPanel() {
                         <span className="block">--:--.---</span>
                       ) : (
                         times.map((timeMs, timeIndex) => (
-                          <span key={`${line.id}-t${timeIndex}`} className="block">
+                          <span
+                            key={`${line.id}-t${timeIndex}`}
+                            className="block"
+                            // 拖拽实时预览：一行可能有多个时间戳，每个 span 带自己的基准值
+                            data-preview-time=""
+                            data-base-ms={timeMs}
+                          >
                             {formatTimecode(timeMs)}
                           </span>
                         ))

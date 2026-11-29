@@ -479,6 +479,19 @@ export interface EditorState {
   /** 清空行选择：`lineIds` / `activeLineId` / `anchorLineId` 一并归零（点时间轴背景时用） */
   clearLineSelection: () => void
   /**
+   * 批量设置行选区（歌词列表行内多选框 / 表头全选用）。
+   *
+   * 只写选区三字段，不写日志、不移动视口。`lineIds` 会去重、过滤掉不可见行并保持传入顺序；
+   * 传空数组等价于三字段全清。非空时 `activeLineId` 为空或不可见则回落到 `lineIds[0]`
+   * （硬不变量「`lineIds` 非空 ⇒ `activeLineId` 非空」的最小例外处理）；
+   * 可见则原样保留（允许 active 不在 lineIds 内）。`anchorLineId` 为空或不可见时跟随 active。
+   *
+   * @param lineIds 目标选中行 ID 列表
+   * @param activeLineId 期望的激活行；`null` 表示交给回落规则
+   * @param anchorLineId 期望的锚点行；`null` 表示跟随 active
+   */
+  setLineSelection: (lineIds: string[], activeLineId: string | null, anchorLineId: string | null) => void
+  /**
    * 设置字级游标。
    *
    * `lineId` 传 `null` 表示**清空游标**（回到整行打轴模式）；
@@ -1506,6 +1519,32 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     set({
       selection: { ...get().selection, lineIds: [], activeLineId: null, anchorLineId: null },
     }),
+
+  setLineSelection: (lineIds, activeLineId, anchorLineId) => {
+    const { document, replay, selection } = get()
+    const visibleIds = new Set(
+      selectVisibleLines(document, replay).map((line) => line.id),
+    )
+    // 去重 + 过滤不可见 + 保序
+    const nextLineIds = [...new Set(lineIds)].filter((id) => visibleIds.has(id))
+    if (nextLineIds.length === 0) {
+      set({ selection: { ...selection, lineIds: [], activeLineId: null, anchorLineId: null } })
+      return
+    }
+    // 硬不变量：lineIds 非空 ⇒ activeLineId 非空；active 可见（即使不在 lineIds 内）则保留
+    const nextActive =
+      activeLineId !== null && visibleIds.has(activeLineId) ? activeLineId : nextLineIds[0]
+    const nextAnchor =
+      anchorLineId !== null && visibleIds.has(anchorLineId) ? anchorLineId : nextActive
+    set({
+      selection: {
+        ...selection,
+        lineIds: nextLineIds,
+        activeLineId: nextActive,
+        anchorLineId: nextAnchor,
+      },
+    })
+  },
 
   setWordCursor: (lineId, wordIndex = 0) =>
     set({
