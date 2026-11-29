@@ -3,6 +3,7 @@ import { J, eq, ev, sleep } from '../lib/cdp.mjs'
 import { assert, chipLeftExpr, dragBlockEdge, wordInnerTransformExpr } from '../lib/app.mjs'
 import { setView } from '../lib/gestures.mjs'
 
+/* -------- BE：行首拖动（推土机）——热区改行首、拖动中字卡不动、松手推平被越过的字卡 -------- */
 export default async function testBE(cdp, checks) {
   const ids = await ev(cdp, '__lrc.ids()')
   const id = ids[0]

@@ -3,6 +3,7 @@ import { J, eq, ev, sleep } from '../lib/cdp.mjs'
 import { assert, clickBlock } from '../lib/app.mjs'
 import { confirmTexts, exportRows, openLineSheet, setPrimaryText, stripTags } from './_shared.mjs'
 
+/* -------- BF：保存前确认（清行级 / 改正文 / 双后果聚合成一个框 / 无字级不弹） -------- */
 export default async function testBF(cdp, checks) {
   const ids = await ev(cdp, '__lrc.ids()')
   const [l0, l1] = ids

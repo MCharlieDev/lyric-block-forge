@@ -3,6 +3,7 @@ import { J, ev, sleep } from '../lib/cdp.mjs'
 import { assert, clickBlock, pressTab } from '../lib/app.mjs'
 import { openLineSheet } from './_shared.mjs'
 
+/* ---------------- BH：全局 Tab 焦点循环（useDialogFocusTrap） ---------------- */
 export default async function testBH(cdp, checks) {
   const ids = await ev(cdp, '__lrc.ids()')
   const [l0] = ids

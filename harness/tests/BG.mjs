@@ -3,6 +3,7 @@ import { J, ev, sleep } from '../lib/cdp.mjs'
 import { assert, clickBlock } from '../lib/app.mjs'
 import { openLineSheet } from './_shared.mjs'
 
+/* ---------------- BG：弹窗内勾选「以后用 toast 提示」 ---------------- */
 export default async function testBG(cdp, checks) {
   const ids = await ev(cdp, '__lrc.ids()')
   const [l0] = ids
