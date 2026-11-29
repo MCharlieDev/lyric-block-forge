@@ -103,6 +103,7 @@ import testBX from './tests/BX.mjs'
 import testBY from './tests/BY.mjs'
 import testBZ from './tests/BZ.mjs'
 import testSA from './tests/SA.mjs'
+import testSB from './tests/SB.mjs'
 
 /* ------------------------------ bootstrap ----------------------------- */
 const BOOTSTRAP = `
@@ -1116,6 +1117,7 @@ const TESTS = [
   ['BY', '拖拽中块内 / 列表时间戳实时跟随位移（零 React 重渲染）', testBY],
   ['BZ', '歌词列表标题行整体偏移：输入框 + 移动按钮接到 moveLinesByOffset', testBZ],
   ['SA', '会话持久化：自动保存 / 刷新恢复 / 音频与设置', testSA],
+  ['SB', '工程文件导出/导入', testSB],
 ]
 
 async function main() {

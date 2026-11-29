@@ -11,6 +11,10 @@ export interface TopBarActionsProps {
   onManualInput: () => void
   /** 导出 LRC */
   onExport: () => void
+  /** 导出工程文件（.lrcproj）；`includeAudio` 为是否内嵌音频 */
+  onExportProject: (includeAudio: boolean) => void
+  /** 导入工程文件（唤起 .lrcproj 文件选择器） */
+  onImportProject: () => void
 }
 
 /** 纯图标按钮统一样式：无文字，靠 `title` 提示。 */
@@ -34,8 +38,12 @@ export function TopBarActions({
   onImportText,
   onManualInput,
   onExport,
+  onExportProject,
+  onImportProject,
 }: TopBarActionsProps) {
   const [importOpen, setImportOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [includeAudio, setIncludeAudio] = useState(true)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   return (
@@ -46,7 +54,10 @@ export function TopBarActions({
           data-topbar-import
           title="导入"
           aria-label="导入"
-          onClick={() => setImportOpen((value) => !value)}
+          onClick={() => {
+            setExportOpen(false)
+            setImportOpen((value) => !value)
+          }}
           className={iconButtonClass}
         >
           <svg
@@ -108,34 +119,96 @@ export function TopBarActions({
               >
                 输入歌词
               </button>
+              <button
+                type="button"
+                data-topbar-import-project
+                className={menuItemClass}
+                onClick={() => {
+                  setImportOpen(false)
+                  onImportProject()
+                }}
+              >
+                导入工程文件…
+              </button>
             </div>
           </>
         ) : null}
       </div>
 
-      <button
-        type="button"
-        data-topbar-export
-        title="导出 LRC"
-        aria-label="导出 LRC"
-        onClick={onExport}
-        className={iconButtonClass}
-      >
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="h-5 w-5"
+      <div className="relative">
+        <button
+          type="button"
+          data-topbar-export
+          title="导出"
+          aria-label="导出"
+          onClick={() => {
+            setImportOpen(false)
+            setExportOpen((value) => !value)
+          }}
+          className={iconButtonClass}
         >
-          <path d="M4 14v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
-          <path d="M12 13V3" />
-          <path d="M8 7l4-4 4 4" />
-        </svg>
-      </button>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-5 w-5"
+          >
+            <path d="M4 14v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+            <path d="M12 13V3" />
+            <path d="M8 7l4-4 4 4" />
+          </svg>
+        </button>
+
+        {exportOpen ? (
+          <>
+            {/* 点击面板外部关闭 */}
+            <button
+              type="button"
+              aria-label="关闭导出菜单"
+              className="fixed inset-0 z-10 cursor-default"
+              onClick={() => setExportOpen(false)}
+            />
+            <div className="absolute right-0 top-full z-20 mt-1 w-48 rounded border border-divider bg-panel p-1 shadow-xl">
+              <button
+                type="button"
+                data-topbar-export-lrc
+                className={menuItemClass}
+                onClick={() => {
+                  setExportOpen(false)
+                  onExport()
+                }}
+              >
+                导出歌词（.lrc）
+              </button>
+              <button
+                type="button"
+                data-topbar-export-project
+                className={menuItemClass}
+                onClick={() => {
+                  setExportOpen(false)
+                  onExportProject(includeAudio)
+                }}
+              >
+                导出工程文件（.lrcproj）
+              </button>
+              <div className="my-1 border-t border-divider" />
+              <label className="flex cursor-pointer items-center gap-2 rounded px-3 py-1.5 text-[11px] text-neutral-300 hover:bg-white/5">
+                <input
+                  type="checkbox"
+                  data-topbar-include-audio
+                  checked={includeAudio}
+                  onChange={(event) => setIncludeAudio(event.target.checked)}
+                />
+                导出时包含音频
+              </label>
+            </div>
+          </>
+        ) : null}
+      </div>
 
       <div className="relative">
         <button

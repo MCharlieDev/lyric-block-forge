@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { parseLrc } from '@core'
 import { useAdapters } from './context/AdapterContext'
 import { useAudioPlayback } from './hooks/useAudioPlayback'
@@ -7,6 +7,8 @@ import { useEditorHotkeys } from './hooks/useEditorHotkeys'
 import { useFileDropImport } from './hooks/useFileDropImport'
 import { ThreeColumnLayout } from './layout/ThreeColumnLayout'
 import { useSessionPersistence } from './persistence/useSessionPersistence'
+import { exportProjectFile, importProjectFile } from './persistence/projectTransfer'
+import { ConfirmDialog } from './components/ConfirmDialog'
 import { TextImportDialog } from './components/TextImportDialog'
 import { TopBarActions } from './components/TopBarActions'
 import { ToastHost } from './components/ToastHost'
@@ -55,6 +57,9 @@ export function App() { // dsh-skip-func-length
   const notice = useEditorStore((state) => state.notice)
   const clearNotice = useEditorStore((state) => state.clearNotice)
   const [manualInputOpen, setManualInputOpen] = useState(false)
+  // 已选中、待确认的工程文件：确认弹窗关闭前暂存，避免确认框一出现就丢失选择
+  const [pendingProjectFile, setPendingProjectFile] = useState<File | null>(null)
+  const projectInputRef = useRef<HTMLInputElement>(null)
   // 操作成功一律静默（歌词列表与日志面板已有反馈），只有失败才提示；
   // 提示放在右下角浮层且 2 秒后自动消失，不在工具栏常驻任何文字。
   const [errorText, setErrorText] = useState<string | null>(null)
@@ -188,6 +193,38 @@ export function App() { // dsh-skip-func-length
     }
   }
 
+  const handleExportProject = async (includeAudio: boolean): Promise<void> => {
+    try {
+      await exportProjectFile({ includeAudio })
+    } catch (error) {
+      setErrorText(`导出工程文件失败：${describeError(error)}`)
+    }
+  }
+
+  /** 打开工程文件选择器：真正的导入在确认弹窗之后进行。 */
+  const handleImportProject = (): void => {
+    projectInputRef.current?.click()
+  }
+
+  const handleProjectFileChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0] ?? null
+    // 立刻清空，保证同一文件可以连续导入两次
+    event.target.value = ''
+    if (file !== null) setPendingProjectFile(file)
+  }
+
+  const handleConfirmProjectImport = async (): Promise<void> => {
+    const file = pendingProjectFile
+    setPendingProjectFile(null)
+    if (file === null) return
+    try {
+      const result = await importProjectFile(file, adapters)
+      showToast(result.ok ? '工程已导入' : result.message)
+    } catch (error) {
+      showToast(`导入工程文件失败：${describeError(error)}`)
+    }
+  }
+
   return (
     <div className="flex h-full flex-col bg-canvas text-neutral-200">
       <header className="flex h-11 shrink-0 items-center gap-3 border-b border-divider bg-panel px-4">
@@ -210,6 +247,16 @@ export function App() { // dsh-skip-func-length
             onImportText={() => void handleImportLrc()}
             onManualInput={() => setManualInputOpen(true)}
             onExport={() => void handleExportLrc()}
+            onExportProject={(includeAudio) => void handleExportProject(includeAudio)}
+            onImportProject={handleImportProject}
+          />
+          <input
+            ref={projectInputRef}
+            type="file"
+            accept=".lrcproj,application/json"
+            data-project-file-input
+            className="hidden"
+            onChange={handleProjectFileChange}
           />
         </div>
       </header>
@@ -235,6 +282,17 @@ export function App() { // dsh-skip-func-length
         onClose={() => setManualInputOpen(false)}
         onConfirm={handleManualImport}
       />
+
+      {/* 工程文件导入会整体替换当前工程，先确认再执行 */}
+      {pendingProjectFile !== null ? (
+        <ConfirmDialog
+          title="导入工程文件"
+          description="导入将替换当前工程（含未保存改动），继续？"
+          confirmLabel="导入"
+          onConfirm={() => void handleConfirmProjectImport()}
+          onCancel={() => setPendingProjectFile(null)}
+        />
+      ) : null}
 
       {/* 全局拖拽蒙版：盖住整页（含 toast / 弹窗），松手或拖出窗口即卸载 */}
       {isDragging && (
