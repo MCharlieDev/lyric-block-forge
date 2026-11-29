@@ -268,7 +268,7 @@ export function LyricBlockPanel() {
                     只增删选区，不移动 active/anchor（避免勾 5 行让空格打轴目标跳走）。
                     mt-1.5 让 16px 的框在行高内与首行文本视觉居中。
                   */}
-                  <div className="flex shrink-0 items-center gap-0 self-start">
+                  <div className="flex shrink-0 items-start gap-0 self-start">
                     <label className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center">
                       <input
                         type="checkbox"
@@ -280,7 +280,7 @@ export function LyricBlockPanel() {
                         className="h-4 w-4"
                       />
                     </label>
-                    <span className="w-[18px] shrink-0 pt-0.5 text-right text-[11px] text-neutral-600">
+                    <span className="w-[18px] shrink-0 pt-2.5 text-right text-[11px] text-neutral-600">
                       {index + 1}
                     </span>
                   </div>

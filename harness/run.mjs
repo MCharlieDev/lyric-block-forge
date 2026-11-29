@@ -883,6 +883,36 @@ const BOOTSTRAP = `
         var ir = indexSpan.getBoundingClientRect();
         return { labelRight: lr.right, indexLeft: ir.left, indexWidth: ir.width };
       },
+      rowLeadAlignMetrics: function (id) {
+        var el = api.lineCheckboxEl(id);
+        if (!el) return null;
+        var label = el.parentElement;
+        var wrap = label ? label.parentElement : null;
+        var indexSpan = wrap ? wrap.children[1] : null;
+        var row = wrap ? wrap.parentElement : null;
+        var btn = row ? row.children[1] : null;
+        var timeSpan = btn ? btn.querySelector('[data-preview-time]') : null;
+        var textWrap = btn ? btn.children[1] : null;
+        var lyricSpan = textWrap ? textWrap.children[0] : null;
+        if (!indexSpan || !timeSpan || !lyricSpan) return null;
+        // 文本用 Range 取「文字行盒」：span 自带的 padding 不能算进中线
+        function textCenterY(node) {
+          var range = document.createRange();
+          range.selectNodeContents(node);
+          var r = range.getBoundingClientRect();
+          return r.top + r.height / 2;
+        }
+        function boxCenterY(node) {
+          var r = node.getBoundingClientRect();
+          return r.top + r.height / 2;
+        }
+        return {
+          checkboxCenterY: boxCenterY(el),
+          indexCenterY: textCenterY(indexSpan),
+          timeCenterY: textCenterY(timeSpan),
+          lyricCenterY: textCenterY(lyricSpan),
+        };
+      },
       clickSelectAll: function () { var el = api.selectAllEl(); if (!el) return false; el.click(); return true; },
       panelScroller: function () {
         var row = document.querySelector('li[data-line-row]');
@@ -7676,6 +7706,20 @@ async function testBX(cdp, checks) {
     leadN !== null && leadN.indexLeft - leadN.labelRight <= 1 && leadN.indexLeft - leadN.labelRight >= -1 &&
       leadN.indexWidth >= 17.5 && leadN.indexWidth <= 18.5,
     J(leadN),
+  )
+
+  // BX.o 行首多选框 / 序号 / 时间戳 / 歌词主文本四者垂直中线对齐（同一行；取样行同 BX.n）
+  const alignO = await ev(cdp, `__lrc.rowLeadAlignMetrics(${J(v1)})`)
+  const centersO =
+    alignO === null
+      ? []
+      : [alignO.checkboxCenterY, alignO.indexCenterY, alignO.timeCenterY, alignO.lyricCenterY]
+  const spreadO = centersO.length === 4 ? Math.max(...centersO) - Math.min(...centersO) : Number.NaN
+  assert(
+    checks,
+    'BX.o 行首多选框 / 序号 / 时间戳 / 歌词主文本垂直中线差 ≤ 1px',
+    Number.isFinite(spreadO) && spreadO <= 1,
+    J({ spreadO, alignO }),
   )
 }
 
