@@ -26,7 +26,12 @@ import { measureLineWidths } from './textMeasure'
 import { formatMiniTime, formatTimecode } from '../utils/format'
 import { beginTimePreview, endTimePreview, updateTimePreview } from '../utils/timePreview'
 import { adaptiveGridMs } from './timeMap'
-import { lineIsMovable, selectVisibleLines, useEditorStore } from '../stores/editorStore'
+import {
+  lineIsMovable,
+  selectVisibleLines,
+  selectWordCursor,
+  useEditorStore,
+} from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { showToast } from '../stores/toastStore'
 import { MajorChangeDialog, type MajorChangeLine } from '../components/MajorChangeDialog'
@@ -69,8 +74,8 @@ export function LyricTrack() {
   const toggleLineSelection = useEditorStore((state) => state.toggleLineSelection)
   const selectLineRange = useEditorStore((state) => state.selectLineRange)
   const clearLineSelection = useEditorStore((state) => state.clearLineSelection)
-  /** 字级游标：视觉高亮与空格打轴共用同一份状态（与缩放 / 卡片形态无关） */
-  const wordCursor = useEditorStore((state) => state.wordCursor)
+  /** 字级游标：只读派生（游标属于当前活动行），视觉高亮与空格打轴共用同一份状态 */
+  const wordCursor = useEditorStore(selectWordCursor)
   const setWordCursor = useEditorStore((state) => state.setWordCursor)
   const stampLine = useEditorStore((state) => state.stampLine)
   const setLineStartWithPush = useEditorStore((state) => state.setLineStartWithPush)
@@ -244,11 +249,10 @@ export function LyricTrack() {
   const handleTrackClick = useCallback(() => {
     // 用按下时的命中记录判定：指针捕获会让 click 的 target 变成平面容器，event.target 不可信
     if (!pressedOnBlockRef.current) {
+      // 清空选区会连同字级游标一起派生为 null（点空白 = 退出字级，下次空格回到整行打轴）
       clearLineSelection()
-      // 点空白 = 退出字级游标，下一次空格回到整行打轴
-      setWordCursor(null)
     }
-  }, [clearLineSelection, setWordCursor])
+  }, [clearLineSelection])
 
   /* ------------------------------------------------------------------ *
    * 拖动状态机（平面层事件委托）
@@ -720,7 +724,12 @@ export function LyricTrack() {
     if (session.mode === 'word') {
       if (!session.dragging) {
         clearSessionStyles(session)
+        // 先补选区：选中会按行级重新派生游标（落首字）
         handleSelectBlock(session.pressedLineId, session.modifiers)
+        // 再把游标钉回被点的字卡（否则派生结果会覆盖掉点击落点）
+        if (session.wordIndices !== undefined && session.wordIndices.length > 0) {
+          setWordCursor(session.pressedLineId, session.wordIndices[0])
+        }
         return
       }
       const rawPx = event.clientX - session.startClientX

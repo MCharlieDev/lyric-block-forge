@@ -1,5 +1,5 @@
 import type { AdapterContext } from '@adapters'
-import { createId, getReplayedWordTime, type AudioAsset } from '@core'
+import { createId, getReplayedWordTime, type AudioAsset, type LyricLine } from '@core'
 import { stageImportedAudioBlob } from '../persistence/sessionStore'
 import { lineIsMovable, selectVisibleLines, useEditorStore } from '../stores/editorStore'
 import { showToast } from '../stores/toastStore'
@@ -182,6 +182,35 @@ export function stampActiveLine(adapters: AdapterContext): void {
 }
 
 /**
+ * 解析「当前打轴行」：先看活动行，再回退历史字级游标所在行。
+ *
+ * `wordCursor` 曾是可独立写入的状态，历史快照里可能存在「游标指着某行、选区却为空」
+ * 的非法组合。命中回退时先把选区补上（字级由行级重新派生），再按字继续打轴，即自愈。
+ *
+ * @param store 编辑器当前快照
+ * @param visible 当前可见行
+ * @returns 打轴目标行；两段都不可用返回 `null`
+ */
+function resolveActiveLine(
+  store: ReturnType<typeof useEditorStore.getState>,
+  visible: LyricLine[],
+): LyricLine | null {
+  const activeId = store.selection.activeLineId
+  if (activeId !== null) {
+    const active = visible.find((line) => line.id === activeId)
+    if (active !== undefined) return active
+  }
+  const cursor = store.wordCursor
+  if (cursor === null) return null
+  const fallback = visible.find((line) => line.id === cursor.lineId)
+  // 回退前提：该行仍可见且有切分；否则静默返回（不弹错，既有口径）
+  if (fallback === undefined || fallback.wordTimestamps.length === 0) return null
+  // 补选区（字级随行级派生），让后续按字打轴有明确目标
+  store.selectLine(fallback.id)
+  return fallback
+}
+
+/**
  * 空格打轴（游标分派）。
  *
  * 底层只有一套「文本流游标」逻辑，**与缩放 / 卡片形态无关**：
@@ -190,6 +219,9 @@ export function stampActiveLine(adapters: AdapterContext): void {
  *   - 游标为空 / 不属于本行 / 越界 → 从首字开始；
  *   - 打到本行最后一个字后，游标被清空，这里顺延到下一可见行：
  *     下一行有字级 → 游标落其首字；无字级 → 保持清空（下一拍按行打）。
+ *
+ * 行解析分两段：优先活动行（必须在可见行内）；为空时回退字级游标所在行并补选区，
+ * 修掉历史遗留的「有游标无选区」非法态。两段都不可用则静默返回。
  *
  * 时间同样取 {@link resolvePlayheadMs}（音频时钟优先）。
  *
@@ -200,37 +232,33 @@ export function stampAtCursor(adapters: AdapterContext): void {
   const visible = selectVisibleLines(store.document, store.replay)
   if (visible.length === 0) return
 
-  const activeId = store.selection.activeLineId
-  // 无选中 / 选中行已不可见：静默返回（与 stampActiveLine 同口径）
-  if (activeId === null) return
-  const activeIndex = visible.findIndex((line) => line.id === activeId)
-  if (activeIndex === -1) return
+  const line = resolveActiveLine(store, visible)
+  if (line === null) return
 
-  const line = visible[activeIndex]
   if (line.wordTimestamps.length === 0) {
     stampActiveLine(adapters)
     return
   }
 
   const wordCount = line.wordTimestamps.length
+  // 先解析行，再解析字：游标属于该行才沿用，否则从首字开始
   const cursor = store.wordCursor
   const wordIndex =
-    cursor !== null && cursor.lineId === activeId && cursor.wordIndex < wordCount
+    cursor !== null &&
+    cursor.lineId === line.id &&
+    cursor.wordIndex >= 0 &&
+    cursor.wordIndex < wordCount
       ? cursor.wordIndex
       : 0
-  if (cursor === null || cursor.lineId !== activeId || cursor.wordIndex !== wordIndex) {
-    store.setWordCursor(activeId, wordIndex)
-  }
 
-  store.stampWordAt(activeId, wordIndex, resolvePlayheadMs(adapters))
+  store.stampWordAt(line.id, wordIndex, resolvePlayheadMs(adapters))
 
   // 游标仍在本行 = 还有下一个字；为 null = 刚打完本行末字，顺延到下一可见行
   const after = useEditorStore.getState()
   if (after.wordCursor !== null) return
-  const next = visible[activeIndex + 1]
+  const next = visible[visible.findIndex((item) => item.id === line.id) + 1]
   if (next === undefined) return
   after.selectLine(next.id)
-  if (next.wordTimestamps.length > 0) after.setWordCursor(next.id, 0)
 }
 
 /**

@@ -52,7 +52,7 @@ export default async function testBK(cdp, checks) {
   )
   assert(checks, 'BK.a 蓝光渲染在字卡条内', litA === 1, JSON.stringify(litA))
 
-  // ---------- BK.b：整行拖动不清空 / 不篡改游标 ----------
+  // ---------- BK.b：整行拖动后活动行推进、游标不残留 ----------
   const timesBefore = await ev(cdp, `__lrc.times(${J(l0)})`)
   const pointB = await bodyPoint(l0)
   await mouse(cdp, 'mousePressed', pointB.x, pointB.y)
@@ -63,13 +63,30 @@ export default async function testBK(cdp, checks) {
   await sleep(20)
   await mouse(cdp, 'mouseReleased', pointB.x + 90, pointB.y)
   await sleep(140)
-  const cursorB = await ev(cdp, '__lrc.store.getState().wordCursor')
+  // 拖动提交后选区推进到下一可见行；游标随活动行派生，不得残留旧行 l0
+  const dragB = await ev(
+    cdp,
+    `(function(){
+       var st=__lrc.store.getState();
+       var active=st.selection.activeLineId;
+       var words=active?__lrc.wordTimes(active):[];
+       return { active: active, words: words, cursor: st.wordCursor };
+     })()`,
+  )
   const timesAfter = await ev(cdp, `__lrc.times(${J(l0)})`)
+  const hasWordTimeB = Array.isArray(dragB.words) && dragB.words.some((t) => t !== null)
+  const derivedB =
+    dragB.cursor === null
+      ? !hasWordTimeB
+      : hasWordTimeB && dragB.cursor.lineId === dragB.active && dragB.cursor.wordIndex === 0
   assert(
     checks,
-    'BK.b 整行拖动后游标仍为首字',
-    cursorB !== null && cursorB.lineId === l0 && cursorB.wordIndex === 0,
-    JSON.stringify(cursorB),
+    'BK.b 拖动后活动行推进且游标不残留',
+    dragB.active !== null &&
+      dragB.active !== l0 &&
+      (dragB.cursor === null || dragB.cursor.lineId !== l0) &&
+      derivedB,
+    JSON.stringify(dragB),
   )
   assert(
     checks,
@@ -129,6 +146,8 @@ export default async function testBK(cdp, checks) {
          return s?s.scrollLeft:null;
        })()`,
     )
+  // 前提：字级游标只在活动行上生效，先把 l1 选为活动行再落游标
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l1)})`)
   await ev(cdp, `__lrc.store.getState().setWordCursor(${J(l1)}, 0)`)
   await sleep(450)
   const scrollStart = await readScroll()

@@ -247,4 +247,89 @@ export default async function testBX(cdp, checks) {
     Number.isFinite(spreadO) && spreadO <= 1,
     J({ spreadO, alignO }),
   )
+
+  // BX.p 全选后游标 = 首行首字；取消全选后为 null
+  // v0 是 demo 首行且自带两个字级时间，故活动行派生游标应落在 (v0, 0)
+  await ev(cdp, '__lrc.clearSel()')
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(v0)})`)
+  await sleep(30)
+  await ev(cdp, '__lrc.clickSelectAll()')
+  await sleep(40)
+  const wcP0 = await ev(cdp, '__lrc.wordCursor()')
+  const selP0 = await ev(cdp, '__lrc.sel()')
+  await ev(cdp, '__lrc.clickSelectAll()')
+  await sleep(40)
+  const wcP1 = await ev(cdp, '__lrc.wordCursor()')
+  const selP1 = await ev(cdp, '__lrc.sel()')
+  assert(
+    checks,
+    'BX.p 全选后游标 = 首行首字、取消全选后为 null',
+    wcP0 !== null && wcP0.lineId === v0 && wcP0.wordIndex === 0 &&
+      selP0.activeLineId === v0 &&
+      wcP1 === null && selP1.lineIds.length === 0 && selP1.activeLineId === null,
+    J({ wcP0, selP0, wcP1, selP1 }),
+  )
+
+  // BX.q Ctrl 切换后游标随 activeLine 走：落到无字级行 → null；切回有字级行 → 首字
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(v0)})`)
+  await sleep(30)
+  await ev(cdp, `__lrc.store.getState().toggleLineSelection(${J(v1)})`)
+  await sleep(30)
+  const wcQ0 = await ev(cdp, '__lrc.wordCursor()')
+  const selQ0 = await ev(cdp, '__lrc.sel()')
+  await ev(cdp, `__lrc.store.getState().toggleLineSelection(${J(v1)})`)
+  await sleep(30)
+  const wcQ1 = await ev(cdp, '__lrc.wordCursor()')
+  const selQ1 = await ev(cdp, '__lrc.sel()')
+  assert(
+    checks,
+    'BX.q Ctrl 切换后游标随 activeLine 走、无字级行为 null',
+    selQ0.activeLineId === v1 && wcQ0 === null &&
+      selQ1.activeLineId === v0 && wcQ1 !== null &&
+      wcQ1.lineId === v0 && wcQ1.wordIndex === 0,
+    J({ wcQ0, selQ0, wcQ1, selQ1 }),
+  )
+
+  // BX.r 历史非法态（有游标无选区）：打轴键先回退游标行并补选区，再落字
+  await ev(
+    cdp,
+    `__lrc.store.setState({ selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [] }, wordCursor: { lineId: ${J(v0)}, wordIndex: 0 } })`,
+  )
+  await ev(cdp, '__lrc.store.getState().setPlayhead(22222)')
+  await ev(cdp, '__lrc.blur()')
+  await sleep(40)
+  const nR0 = await ev(cdp, '__lrc.logLen()')
+  await keyPress(cdp, 'Space', ' ', 32)
+  await sleep(80)
+  const nR1 = await ev(cdp, '__lrc.logLen()')
+  const selR = await ev(cdp, '__lrc.sel()')
+  const timesR = await ev(cdp, `__lrc.wordTimes(${J(v0)})`)
+  const wcR = await ev(cdp, '__lrc.wordCursor()')
+  assert(
+    checks,
+    'BX.r 有游标无选区 → 打轴键落点并自愈选区',
+    nR1 === nR0 + 1 &&
+      timesR !== null && timesR[0] === 22222 &&
+      selR.activeLineId === v0 && selR.lineIds.includes(v0) &&
+      wcR !== null && wcR.lineId === v0 && wcR.wordIndex === 1,
+    `${nR0}->${nR1} ${J({ selR, timesR, wcR })}`,
+  )
+
+  // BX.s Shift 范围选后游标落在 activeLine 首字，不再残留旧行
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(v1)})`)
+  await sleep(30)
+  await ev(cdp, `__lrc.store.getState().setWordCursor(${J(v1)}, 0)`)
+  await sleep(20)
+  await ev(cdp, `__lrc.store.getState().selectLineRange(${J(v0)})`)
+  await sleep(30)
+  const wcS = await ev(cdp, '__lrc.wordCursor()')
+  const selS = await ev(cdp, '__lrc.sel()')
+  assert(
+    checks,
+    'BX.s Shift 范围选后游标 = activeLine 首字、不残留旧行',
+    wcS !== null && wcS.lineId === v0 && wcS.wordIndex === 0 &&
+      selS.activeLineId === v0 && selS.anchorLineId === v1 &&
+      selS.lineIds.includes(v0) && selS.lineIds.includes(v1),
+    J({ wcS, selS }),
+  )
 }

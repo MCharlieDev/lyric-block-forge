@@ -72,7 +72,6 @@ export function LyricBlockPanel() {
   const selectedLineIds = useEditorStore((state) => state.selection.lineIds)
   const selectedLineIdSet = useMemo(() => new Set(selectedLineIds), [selectedLineIds])
   const selectLine = useEditorStore((state) => state.selectLine)
-  const setWordCursor = useEditorStore((state) => state.setWordCursor)
   const setCursorOnly = useEditorStore((state) => state.setCursorOnly)
   const toggleLineSelection = useEditorStore((state) => state.toggleLineSelection)
   const selectLineRange = useEditorStore((state) => state.selectLineRange)
@@ -391,13 +390,7 @@ export function LyricBlockPanel() {
                       // 修饰键分派：Shift 范围选 > Ctrl/Cmd 切换 > 普通单选
                       if (event.shiftKey) selectLineRange(line.id)
                       else if (event.ctrlKey || event.metaKey) toggleLineSelection(line.id)
-                      else {
-                        selectLine(line.id)
-                        // 选行即落字级：有字时间戳的行光标落到首字；
-                        // 无字级的行清空游标，避免上一行的幽灵字游标残留
-                        if (line.wordTimestamps.length > 0) setWordCursor(line.id, 0)
-                        else setWordCursor(null)
-                      }
+                      else selectLine(line.id)
                     }}
                     onKeyDown={(event) => {
                       // Enter = 正式选中该行（等同点击）；Space 交给全局打轴
@@ -406,9 +399,6 @@ export function LyricBlockPanel() {
                       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
                       event.preventDefault()
                       selectLine(line.id)
-                      // 与点击同口径：Enter 选中后同样落字级 / 清幽灵游标
-                      if (line.wordTimestamps.length > 0) setWordCursor(line.id, 0)
-                      else setWordCursor(null)
                     }}
                     className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 px-3 py-2 focus:outline-none"
                   >

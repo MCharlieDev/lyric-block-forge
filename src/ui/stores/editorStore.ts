@@ -215,6 +215,62 @@ function inferInitialTimeMs(
 
 const demo = createDemoSession()
 
+/**
+ * 行级选区的**唯一写入口**（字级从属于行级）。
+ *
+ * `selection` 与 `wordCursor` 原先是两个独立可写状态，任何入口都能只改其一，
+ * 于是能出现「行未选中、字级游标却指着某字」这种无法定义的状态。这里把二者
+ * 放在同一次计算里：字级游标只是活动行的一个下标，活动行没有字级（或字级时间
+ * 已被清空）时一律为 `null`。
+ *
+ * @param state 当前状态（读取 selection / document / replay）
+ * @param lineIds 选中行 ID（保序）
+ * @param activeLineId 活动行 ID（`null` = 无活动行）
+ * @param anchorLineId 锚点行 ID（`null` = 无锚点）
+ * @param wordIndex 期望落到的字下标（越界夹到末字；缺省 / 非法为 0）
+ * @returns 可直接 `set(...)` 的部分状态（selection + wordCursor）
+ */
+function commitLineSelection(
+  state: EditorState,
+  lineIds: string[],
+  activeLineId: string | null,
+  anchorLineId: string | null,
+  wordIndex?: number,
+): Pick<EditorState, 'selection' | 'wordCursor'> {
+  const selection: SelectionState = { ...state.selection, lineIds, activeLineId, anchorLineId }
+  if (activeLineId === null) return { selection, wordCursor: null }
+  const line = state.document.lines.find((item) => item.id === activeLineId)
+  const wordCount = line === undefined ? 0 : line.wordTimestamps.length
+  // 「有字级」= 该行确实有字级时间；只切分、时间被 clearLineTime 清空的行不落游标
+  const hasWordTime =
+    line !== undefined &&
+    wordCount > 0 &&
+    line.wordTimestamps.some(
+      (_, index) => getReplayedWordTime(state.replay, activeLineId, index) !== null,
+    )
+  if (!hasWordTime) return { selection, wordCursor: null }
+  const index =
+    wordIndex !== undefined && Number.isInteger(wordIndex) && wordIndex >= 0
+      ? Math.min(wordIndex, wordCount - 1)
+      : 0
+  return { selection, wordCursor: { lineId: activeLineId, wordIndex: index } }
+}
+
+/**
+ * 字级游标的只读派生：只认「游标属于当前活动行」的那一份。
+ *
+ * 视图一律经此读取，不再各自拼 `{ lineId, wordIndex }`；
+ * 历史上残留在别的行的游标不会渲染成幽灵高亮。
+ *
+ * @param state 编辑器状态
+ * @returns 属于活动行的字级游标，否则 `null`
+ */
+export function selectWordCursor(state: EditorState): EditorState['wordCursor'] {
+  const cursor = state.wordCursor
+  if (cursor === null) return null
+  return cursor.lineId === state.selection.activeLineId ? cursor : null
+}
+
 export const useEditorStore = create<EditorState>()((set, get) => ({
   document: demo.document,
   log: demo.log,
@@ -371,12 +427,27 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       baseVersion: document.version,
     })
     const nextIndex = wordIndex + 1
+    const nextReplay = computeReplay(document, next)
+    const current = get()
+    // 游标统一走行级写入口派生：把「打完这次」的 replay 当作当前状态，行级才认得出字级
+    const derived =
+      current.selection.activeLineId === lineId
+        ? commitLineSelection(
+            { ...current, replay: nextReplay },
+            current.selection.lineIds,
+            lineId,
+            current.selection.anchorLineId,
+            nextIndex,
+          )
+        : undefined
     set({
       log: next,
-      replay: computeReplay(document, next),
+      replay: nextReplay,
+      ...derived,
       // 游标顺延一个字；本行打完 → null，由命令层决定换行还是回到整行打轴
-      wordCursor:
-        nextIndex < line.wordTimestamps.length ? { lineId, wordIndex: nextIndex } : null,
+      ...(current.selection.activeLineId === lineId && nextIndex >= line.wordTimestamps.length
+        ? { wordCursor: null }
+        : {}),
     })
   },
 
@@ -916,15 +987,9 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   resetLogFilter: () => set({ logView: { ...get().logView, filter: {} } }),
 
   selectLine: (lineId) =>
-    set({
-      selection: {
-        ...get().selection,
-        activeLineId: lineId,
-        lineIds: lineId ? [lineId] : [],
-        // 普通点击即「非 Shift 点击」：anchor 跟随被点行（`null` 时一并清空）
-        anchorLineId: lineId,
-      },
-    }),
+    // 普通点击即「非 Shift 点击」：anchor 跟随被点行（`null` 时一并清空）；
+    // 字级游标由行级派生（有字级落首字，无字级清空）
+    set(commitLineSelection(get(), lineId ? [lineId] : [], lineId, lineId)),
 
   setCursorOnly: (lineId) =>
     set({
@@ -975,34 +1040,26 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     if (selection.lineIds.includes(lineId)) {
       const remaining = selection.lineIds.filter((id) => id !== lineId)
       if (remaining.length === 0) {
-        // 减空最后一个成员：合法「无选中」，anchor 一并清空
-        set({ selection: { ...selection, lineIds: [], activeLineId: null, anchorLineId: null } })
+        // 减空最后一个成员：合法「无选中」，anchor 与字级游标一并清空
+        set(commitLineSelection(get(), [], null, null))
         return
       }
-      set({
-        selection: {
-          ...selection,
-          lineIds: remaining,
+      set(
+        commitLineSelection(
+          get(),
+          remaining,
           // 被减的恰是当前激活行 → 落到剩余成员最后一项；否则激活行原样保留
-          activeLineId:
-            selection.activeLineId === lineId
-              ? remaining[remaining.length - 1]
-              : selection.activeLineId,
+          selection.activeLineId === lineId
+            ? remaining[remaining.length - 1]
+            : selection.activeLineId,
           // 二.2 字面：Ctrl 点击一律重设锚点为被点行，无论加选还是减选
-          anchorLineId: lineId,
-        },
-      })
+          lineId,
+        ),
+      )
       return
     }
     // 加选：激活行与锚点都跟随被点行
-    set({
-      selection: {
-        ...selection,
-        lineIds: [...selection.lineIds, lineId],
-        activeLineId: lineId,
-        anchorLineId: lineId,
-      },
-    })
+    set(commitLineSelection(get(), [...selection.lineIds, lineId], lineId, lineId))
   },
 
   selectLineRange: (lineId) => {
@@ -1022,31 +1079,22 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     const end = Math.max(anchorIndex, targetIndex)
     // 零.2：范围全纳入，不再按类型过滤；锚点在范围内，故成员必非空
     const memberIds = visible.slice(start, end + 1).map((line) => line.id)
-    set({
-      selection: {
-        ...selection,
-        lineIds: memberIds,
-        // 目标必在范围内 → 它就是激活行（零.3：锚点只作范围起点，不再决定集合类型）
-        activeLineId: lineId,
-        // Shift+点击不改锚点
-      },
-    })
+    // 目标必在范围内 → 它就是激活行（零.3：锚点只作范围起点，不再决定集合类型）；
+    // Shift+点击不改锚点；字级游标由行级重新派生，不留在旧行
+    set(commitLineSelection(get(), memberIds, lineId, selection.anchorLineId))
   },
 
-  clearLineSelection: () =>
-    set({
-      selection: { ...get().selection, lineIds: [], activeLineId: null, anchorLineId: null },
-    }),
+  clearLineSelection: () => set(commitLineSelection(get(), [], null, null)),
 
   setLineSelection: (lineIds, activeLineId, anchorLineId) => {
-    const { document, replay, selection } = get()
+    const { document, replay } = get()
     const visibleIds = new Set(
       selectVisibleLines(document, replay).map((line) => line.id),
     )
     // 去重 + 过滤不可见 + 保序
     const nextLineIds = [...new Set(lineIds)].filter((id) => visibleIds.has(id))
     if (nextLineIds.length === 0) {
-      set({ selection: { ...selection, lineIds: [], activeLineId: null, anchorLineId: null } })
+      set(commitLineSelection(get(), [], null, null))
       return
     }
     // 硬不变量：lineIds 非空 ⇒ activeLineId 非空；active 可见（即使不在 lineIds 内）则保留
@@ -1054,14 +1102,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       activeLineId !== null && visibleIds.has(activeLineId) ? activeLineId : nextLineIds[0]
     const nextAnchor =
       anchorLineId !== null && visibleIds.has(anchorLineId) ? anchorLineId : nextActive
-    set({
-      selection: {
-        ...selection,
-        lineIds: nextLineIds,
-        activeLineId: nextActive,
-        anchorLineId: nextAnchor,
-      },
-    })
+    set(commitLineSelection(get(), nextLineIds, nextActive, nextAnchor))
   },
 
   setWordCursor: (lineId, wordIndex = 0) =>
