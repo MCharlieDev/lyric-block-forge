@@ -218,20 +218,8 @@ export function LyricBlockPanel() {
       <PanelFrame
         title="歌词块"
         className="flex-1"
-        actions={
-          <span className="shrink-0 whitespace-nowrap text-[11px] text-neutral-500">共 {lines.length} 行</span>
-        }
-      >
-        {/*
-          表头：与行首多选框同列的 sticky 条。
-          放在滚动容器内、`<ul>` 之外 —— 既不是 `<li>`（不进 divide-y、不影响可见行索引），
-          又能在长列表滚动时贴住容器顶部。
-        */}
-        <div
-          data-line-select-header=""
-          className="sticky top-0 z-10 flex items-center gap-3 border-b border-divider/60 bg-panel py-1.5 pr-3"
-        >
-          <label className="flex h-6 w-6 shrink-0 items-center justify-center">
+        headerLead={
+          <span className="flex items-center gap-1">
             <input
               ref={selectAllRef}
               type="checkbox"
@@ -241,10 +229,13 @@ export function LyricBlockPanel() {
               onChange={(event) => toggleSelectAll(event.currentTarget.checked)}
               className="h-4 w-4"
             />
-          </label>
-          <span className="text-[11px] text-neutral-500">全选</span>
-        </div>
-
+            <span className="text-[11px] text-neutral-500">全选</span>
+          </span>
+        }
+        actions={
+          <span className="shrink-0 whitespace-nowrap text-[11px] text-neutral-500">共 {lines.length} 行</span>
+        }
+      >
         <ul ref={listRef} className="divide-y divide-divider/60">
           {lines.map((line, index) => {
             const times = getReplayedLineTimes(replay, line.id)
@@ -273,20 +264,26 @@ export function LyricBlockPanel() {
                 */}
                 <div className="flex items-start">
                   {/*
-                    行首多选框：只增删选区，不移动 active/anchor（避免勾 5 行让空格打轴目标跳走）。
-                    mt-1.5 让 16px 的框在 36px 行高内与首行文本视觉居中。
+                    行首多选框 + 序号：收紧为独立子容器，摆脱行级 gap-3。
+                    只增删选区，不移动 active/anchor（避免勾 5 行让空格打轴目标跳走）。
+                    mt-1.5 让 16px 的框在行高内与首行文本视觉居中。
                   */}
-                  <label className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center">
-                    <input
-                      type="checkbox"
-                      data-line-select={line.id}
-                      aria-label={`选择第 ${index + 1} 行`}
-                      checked={inSelection}
-                      onChange={(event) => toggleRowSelection(line.id, event.currentTarget.checked)}
-                      onClick={(event) => event.stopPropagation()}
-                      className="h-4 w-4"
-                    />
-                  </label>
+                  <div className="flex shrink-0 items-center gap-0 self-start">
+                    <label className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center">
+                      <input
+                        type="checkbox"
+                        data-line-select={line.id}
+                        aria-label={`选择第 ${index + 1} 行`}
+                        checked={inSelection}
+                        onChange={(event) => toggleRowSelection(line.id, event.currentTarget.checked)}
+                        onClick={(event) => event.stopPropagation()}
+                        className="h-4 w-4"
+                      />
+                    </label>
+                    <span className="w-[18px] shrink-0 pt-0.5 text-right text-[11px] text-neutral-600">
+                      {index + 1}
+                    </span>
+                  </div>
                   <div
                     role="button"
                     tabIndex={0}
@@ -327,9 +324,6 @@ export function LyricBlockPanel() {
                     }}
                     className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 px-3 py-2 focus:outline-none"
                   >
-                    <span className="w-6 shrink-0 pt-0.5 text-right text-[11px] text-neutral-600">
-                      {index + 1}
-                    </span>
                     <span className="w-20 shrink-0 pt-0.5 font-mono text-[11px] text-neutral-400">
                       {times.length === 0 ? (
                         <span className="block">--:--.---</span>

@@ -6,6 +6,8 @@ interface PanelFrameProps {
   title: string
   /** 标题右侧的补充说明 */
   hint?: string
+  /** 标题栏左侧组内、标题与 hint 之后的附加内容 */
+  headerLead?: ReactNode
   /** 标题栏右侧的操作区 */
   actions?: ReactNode
   /** 追加的样式类 */
@@ -19,7 +21,7 @@ interface PanelFrameProps {
  * 内容区自带 `overflow-auto`，滚动条只出现在面板内部。
  * 属于纯展示组件，不含任何业务逻辑。
  */
-export function PanelFrame({ title, hint, actions, className = '', children }: PanelFrameProps) {
+export function PanelFrame({ title, hint, headerLead, actions, className = '', children }: PanelFrameProps) {
   return (
     <div
       className={`flex min-h-0 flex-col overflow-hidden rounded-lg border border-divider bg-panel/50 ${className}`}
@@ -28,6 +30,7 @@ export function PanelFrame({ title, hint, actions, className = '', children }: P
         <div className="flex items-baseline gap-2">
           <h2 className="shrink-0 whitespace-nowrap text-xs font-medium text-neutral-200">{title}</h2>
           {hint ? <span className="text-[11px] text-neutral-500">{hint}</span> : null}
+          {headerLead ? <div className="flex items-center gap-1.5 self-center">{headerLead}</div> : null}
         </div>
         {actions ? <div className="flex items-center gap-1">{actions}</div> : null}
       </header>

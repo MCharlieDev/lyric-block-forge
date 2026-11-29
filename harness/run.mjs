@@ -840,12 +840,48 @@ const BOOTSTRAP = `
         var row = api.lineRowEl(id);
         return row ? api._rectOf(row) : null;
       },
-      selectHeaderEl: function () { return document.querySelector('[data-line-select-header]'); },
-      selectHeaderRect: function () { return api._rectOf(api.selectHeaderEl()); },
       selectAllEl: function () { return document.querySelector('input[data-line-select-all]'); },
       selectAllState: function () {
         var el = api.selectAllEl();
         return el ? { checked: el.checked, indeterminate: el.indeterminate } : null;
+      },
+      selectAllRect: function () { return api._rectOf(api.selectAllEl()); },
+      selectAllHitTest: function () {
+        var el = api.selectAllEl();
+        if (!el) return false;
+        var r = el.getBoundingClientRect();
+        var hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit === el || (hit !== null && el.contains(hit));
+      },
+      panelHeaderMetrics: function () {
+        var el = api.selectAllEl();
+        if (!el) return null;
+        var header = el.closest('header');
+        if (!header) return null;
+        var title = header.querySelector('h2');
+        var tr = title ? title.getBoundingClientRect() : null;
+        var sr = el.getBoundingClientRect();
+        var overlap = tr
+          ? !(tr.right <= sr.left || sr.right <= tr.left || tr.bottom <= sr.top || sr.bottom <= tr.top)
+          : null;
+        return {
+          scrollWidth: header.scrollWidth,
+          clientWidth: header.clientWidth,
+          title: tr ? { left: tr.left, top: tr.top, width: tr.width, height: tr.height } : null,
+          box: { left: sr.left, top: sr.top, width: sr.width, height: sr.height },
+          overlap: overlap,
+        };
+      },
+      rowLeadMetrics: function (id) {
+        var el = api.lineCheckboxEl(id);
+        if (!el) return null;
+        var label = el.parentElement;
+        var wrap = label ? label.parentElement : null;
+        var indexSpan = wrap ? wrap.children[1] : null;
+        if (!label || !indexSpan) return null;
+        var lr = label.getBoundingClientRect();
+        var ir = indexSpan.getBoundingClientRect();
+        return { labelRight: lr.right, indexLeft: ir.left, indexWidth: ir.width };
       },
       clickSelectAll: function () { var el = api.selectAllEl(); if (!el) return false; el.click(); return true; },
       panelScroller: function () {
@@ -6283,11 +6319,26 @@ async function testBV(cdp, checks) {
   const NARROW = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true }
   const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }
 
-
+  // 条件轮询：替代「等一个固定时长」，条件必须是页面可观察的真实状态
+  const waitFor = async (cond, timeoutMs, label) => {
+    const startedAt = Date.now()
+    let last = null
+    while (Date.now() - startedAt < timeoutMs) {
+      last = await ev(cdp, cond)
+      if (last) return last
+      await sleep(15)
+    }
+    throw new Error(`BV waitFor 超时（${label}, ${timeoutMs}ms）：${JSON.stringify(last)}`)
+  }
 
   try {
     await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
-    await sleep(250)
+    // 只等 innerWidth 不够：视口尺寸是同步生效的，移动工具栏要等 React 重渲染才出现
+    await waitFor(
+      `window.innerWidth === 375 && window.innerHeight === 667 && document.querySelector('[data-mobile-toolbar] button[title="日志"]') !== null`,
+      2000,
+      '窄屏视口 + 移动工具栏就绪',
+    )
 
     await ev(
       cdp,
@@ -6298,7 +6349,7 @@ async function testBV(cdp, checks) {
         return true;
       })()`,
     )
-    await sleep(200)
+    await waitFor(`document.querySelector('[data-sheet-panel]') !== null`, 2000, '日志抽屉出现')
 
     const structure = await ev(
       cdp,
@@ -6502,7 +6553,7 @@ async function testBV(cdp, checks) {
         return true;
       })()`,
     )
-    await sleep(200)
+    await waitFor(`document.querySelector('[data-log-filter-popover]') !== null`, 2000, '筛选浮层出现')
     const popover = await ev(
       cdp,
       `(function(){
@@ -6566,7 +6617,7 @@ async function testBV(cdp, checks) {
         return true;
       })()`,
     )
-    await sleep(150)
+    await waitFor(`document.querySelector('[data-log-filter-popover]') === null`, 2000, '筛选浮层关闭')
     const snapped = await dragSheetDown(cdp, 380)
     const low = await ev(
       cdp,
@@ -6616,10 +6667,10 @@ async function testBV(cdp, checks) {
 
     // 先让 30vh 档的同一实例通过按钮收起，避免复用旧位移
     await clickToolbar('日志')
-    await sleep(250)
+    await sleep(250) // 抽屉收起是 CSS 过渡，需等动画走完再点下一次
 
     await clickToolbar('日志')
-    await sleep(250)
+    await sleep(250) // 抽屉展开是 CSS 过渡，firstTop 必须在动画结束后取样
     const firstTop = await ev(
       cdp,
       `(function(){
@@ -6629,11 +6680,11 @@ async function testBV(cdp, checks) {
     )
 
     await clickToolbar('日志')
-    await sleep(250)
+    await waitFor(`document.querySelector('[data-sheet-panel]') === null`, 2000, '按钮收起抽屉')
     const closedByButton = await ev(cdp, `document.querySelector('[data-sheet-panel]') === null`)
 
     await clickToolbar('日志')
-    await sleep(250)
+    await sleep(250) // 抽屉重开是 CSS 过渡，reopenedTop 必须在动画结束后取样
     const reopenedTop = await ev(
       cdp,
       `(function(){
@@ -6643,7 +6694,11 @@ async function testBV(cdp, checks) {
     )
 
     await clickToolbar('操作')
-    await sleep(300)
+    await waitFor(
+      `document.querySelector('[data-operation-panel]') !== null && document.querySelector('[data-log-variant="sheet"]') === null`,
+      2000,
+      '操作抽屉替换日志抽屉',
+    )
     const switched = await ev(
       cdp,
       `(function(){
@@ -6717,9 +6772,9 @@ async function testBV(cdp, checks) {
         return true;
       })()`,
     )
-    await sleep(250)
+    await sleep(250) // 抽屉收起是 CSS 过渡，等动画结束再重开
     await clickToolbar('日志')
-    await sleep(350)
+    await sleep(350) // 抽屉展开是 CSS 过渡，全展开几何必须在动画结束后取样
 
     const stopSamples = []
     stopSamples.push(await readSheetGeo()) // 全展开
@@ -6735,7 +6790,7 @@ async function testBV(cdp, checks) {
       }
       stopSamples.push(await readSheetGeo()) // 手动 200px
       await releaseAt(cdp, holdPoint.x, holdPoint.y + 200)
-      await sleep(350)
+      await sleep(350) // 松手吸附是 CSS 过渡，必须等回弹结束再取样
     }
     stopSamples.push(await readSheetGeo()) // 松手吸附到卡片底边档（200 的最近档）
     // mid ≈ 253、low ≈ 349，再拖 96 落到 30vh 档
@@ -6774,7 +6829,7 @@ async function testBV(cdp, checks) {
         }
       }
       await releaseAt(cdp, tailPoint.x, tailPoint.y + 160)
-      await sleep(350)
+      await sleep(350) // 松手吸附是 CSS 过渡，必须等回弹结束再取样
     }
     let monotonic = heightSamples.length === 4
     for (let i = 1; i < heightSamples.length; i += 1) {
@@ -6802,7 +6857,7 @@ async function testBV(cdp, checks) {
           return true;
         })()`,
       )
-      await sleep(300)
+      await waitFor(`document.querySelector('[data-sheet-panel]') === null`, 2000, '抽屉收起')
     }
     // 歌词列表行的点击点：按 visibleIds 下标定位；行可能被滚出可视区，先滚动居中
     const lyricRowPoint = async (lineId, visibleList) => {
@@ -6826,7 +6881,7 @@ async function testBV(cdp, checks) {
         })()`,
       )
       if (scrolled !== true) return null
-      await sleep(120)
+      await sleep(120) // scrollIntoView 触发平滑滚动，等滚动动画落定后再取行位置
       return ev(
         cdp,
         `(function(){
@@ -6854,7 +6909,7 @@ async function testBV(cdp, checks) {
       await pressAt(cdp, point.x, point.y)
       await sleep(20)
       await releaseAt(cdp, point.x, point.y)
-      await sleep(160)
+      await waitFor(`__lrc.sel().activeLineId === ${J(lineId)}`, 2000, '行点击生效')
       return { clicked: true, point }
     }
     // 「操作」抽屉里的打轴按钮：真实点击 + 命中检测（被裁掉 / 被遮住时直接暴露）
@@ -6872,10 +6927,11 @@ async function testBV(cdp, checks) {
         })()`,
       )
       if (point === null || point.hit !== true) return { clicked: false, point }
+      const stampLogBefore = await ev(cdp, '__lrc.logLen()')
       await pressAt(cdp, point.x, point.y)
       await sleep(20)
       await releaseAt(cdp, point.x, point.y)
-      await sleep(200)
+      await waitFor(`__lrc.logLen() > ${stampLogBefore}`, 2000, '打轴日志 +1')
       return { clicked: true, point }
     }
     const cursorEq = (a, b) =>
@@ -6897,7 +6953,7 @@ async function testBV(cdp, checks) {
     await ev(cdp, `__lrc.store.getState().setWordCursor(${J(sl0)}, 1)`)
     await ev(cdp, `__lrc.store.getState().setPlayhead(${X_L})`)
     await clickToolbar('操作')
-    await sleep(350)
+    await sleep(350) // 操作抽屉展开是 CSS 过渡，按钮位置必须在动画结束后取样
     const stampL = await clickStampButton()
     const wordsL = await ev(cdp, `__lrc.wordTimes(${J(sl0)})`)
     const timesLAfter = await ev(cdp, `__lrc.times(${J(sl0)})`)
@@ -6951,7 +7007,7 @@ async function testBV(cdp, checks) {
     await ev(cdp, `__lrc.store.getState().setWordCursor(null)`)
     await ev(cdp, `__lrc.store.getState().setPlayhead(${X_M})`)
     await clickToolbar('操作')
-    await sleep(350)
+    await sleep(350) // 操作抽屉展开是 CSS 过渡，按钮位置必须在动画结束后取样
     const stampM = await clickStampButton()
     const wordsM = await ev(cdp, `__lrc.wordTimes(${J(sl0)})`)
     const timesMAfter = await ev(cdp, `__lrc.times(${J(sl0)})`)
@@ -6991,7 +7047,7 @@ async function testBV(cdp, checks) {
     const X_N = 16000
     await ev(cdp, `__lrc.store.getState().setPlayhead(${X_N})`)
     await clickToolbar('操作')
-    await sleep(350)
+    await sleep(350) // 操作抽屉展开是 CSS 过渡，按钮位置必须在动画结束后取样
     const stampN = await clickStampButton()
     const timesNAfter = await ev(cdp, `__lrc.times(${J(sl1)})`)
     const selNAfter = await ev(cdp, '__lrc.sel()')
@@ -7026,7 +7082,7 @@ async function testBV(cdp, checks) {
         return true;
       })()`,
     )
-    await sleep(150)
+    await waitFor(`document.querySelector('[data-sheet-panel]') === null`, 2000, '收尾收起抽屉')
   } finally {
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
     await sleep(100)
@@ -7574,29 +7630,52 @@ async function testBX(cdp, checks) {
     J(roleCounts),
   )
 
-  // BX.l 列表滚到底后表头仍可见；回到顶部时表头不遮首行文本
+  // BX.l 列表滚到底后全选框仍在原位、且命中测试通过（不在滚动容器内、未被盖住）
   for (let index = 0; index < 20; index += 1) {
     await ev(cdp, `__lrc.addBlank('铺满${index}')`)
   }
   await sleep(260)
   const info0 = await ev(cdp, '__lrc.panelScrollInfo()')
-  const head0 = await ev(cdp, '__lrc.selectHeaderRect()')
+  const boxL0 = await ev(cdp, '__lrc.selectAllRect()')
   await ev(cdp, '__lrc.setPanelScrollTop(1000000)')
   await sleep(140)
   const info1 = await ev(cdp, '__lrc.panelScrollInfo()')
-  const head1 = await ev(cdp, '__lrc.selectHeaderRect()')
-  await ev(cdp, '__lrc.setPanelScrollTop(0)')
-  await sleep(140)
-  const rowL = await ev(cdp, `__lrc.lineRowRect(${J(v0)})`)
-  const head2 = await ev(cdp, '__lrc.selectHeaderRect()')
+  const boxL1 = await ev(cdp, '__lrc.selectAllRect()')
+  const hitL = await ev(cdp, '__lrc.selectAllHitTest()')
   assert(
     checks,
-    'BX.l 滚到底表头仍可见（top ±1）、顶部表头不遮首行文本',
+    'BX.l 滚到底后全选框 top 不变（±1）、中心 elementFromPoint 命中自身',
     info0 !== null && info1 !== null && info0.maxTop > 20 &&
       Math.abs(info1.scrollTop - info0.maxTop) <= 1 &&
-      head0 !== null && head1 !== null && Math.abs(head1.top - head0.top) <= 1 &&
-      rowL !== null && head2 !== null && rowL.top >= head2.top + head2.height - 1,
-    J({ info0, info1, head0, head1, rowL, head2 }),
+      boxL0 !== null && boxL1 !== null && Math.abs(boxL1.top - boxL0.top) <= 1 && hitL === true,
+    J({ info0, info1, boxL0, boxL1, hitL }),
+  )
+  await ev(cdp, '__lrc.setPanelScrollTop(0)')
+  await sleep(80)
+
+  // BX.m 窄屏 375：标题行不溢出、标题与全选框不重叠
+  await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
+  await sleep(320)
+  const headM = await ev(cdp, '__lrc.panelHeaderMetrics()')
+  assert(
+    checks,
+    'BX.m 窄屏 375 标题行不溢出、标题与全选框不重叠',
+    headM !== null && headM.scrollWidth <= headM.clientWidth + 1 &&
+      headM.title !== null && headM.overlap === false,
+    J(headM),
+  )
+  await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
+  await sleep(320)
+
+  // BX.n 行首间距归零：label 右边到序号左边 ≤1px、序号宽 17.5~18.5px
+  // 取样行与 BX.i 一致（v1），避免与行高基准口径冲突
+  const leadN = await ev(cdp, `__lrc.rowLeadMetrics(${J(v1)})`)
+  assert(
+    checks,
+    'BX.n 行首 label 与序号间距 ≤1px、序号宽 17.5~18.5px',
+    leadN !== null && leadN.indexLeft - leadN.labelRight <= 1 && leadN.indexLeft - leadN.labelRight >= -1 &&
+      leadN.indexWidth >= 17.5 && leadN.indexWidth <= 18.5,
+    J(leadN),
   )
 }
 
@@ -7808,7 +7887,7 @@ const TESTS = [
   ['BU', '移动端高度分割线：初始 58% / 拖拽跟手 / 双向 20% 夹紧 / 桌面不渲染', testBU],
   ['BV', '移动端日志抽屉：真实面板 / 单滚动容器 / 表头固定 / 触屏尺寸 / 筛选弹层与遮罩 / 30vh 不塌陷', testBV],
   ['BW', '移动端触屏手势：波形单指平移 / 滑条拇指拖动 / 双指缩放 / 页面不缩放 / 桌面零变化', testBW],
-  ['BX', '歌词列表行首多选框 + 表头全选（桌面 / 移动共用同一组件）', testBX],
+  ['BX', '歌词列表行首多选框 + 标题行全选（桌面 / 移动共用同一组件）', testBX],
   ['BY', '拖拽中块内 / 列表时间戳实时跟随位移（零 React 重渲染）', testBY],
 ]
 
