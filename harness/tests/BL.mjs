@@ -25,11 +25,12 @@ export default async function testBL(cdp, checks) {
     cdp,
     '__lrc.updateSettings({ snapEnabled: true, snapToPlayhead: false, snapToLineTimes: false, snapToGrid: false })',
   )
-  // 固定基线：行首 12120、首字 12008（在行首左侧 112ms）、次字 13343
+  // 固定基线：行首 12120、首字 12008（在行首左侧 112ms）、次字 13343。
+  // 新不变量（行级 = min 字级）下，先写字级会被自动拉平行级，故先写字级、再手动落行首。
   await ev(cdp, `__lrc.store.getState().clearLineTime(${J(id)})`)
-  await ev(cdp, `__lrc.store.getState().stampLine(${J(id)}, 12120)`)
   await ev(cdp, `__lrc.store.getState().stampWordAt(${J(id)}, 0, 12008)`)
   await ev(cdp, `__lrc.store.getState().stampWordAt(${J(id)}, 1, 13343)`)
+  await ev(cdp, `__lrc.store.getState().stampLine(${J(id)}, 12120)`)
   await sleep(120)
 
   const timesBefore = await ev(cdp, `__lrc.times(${J(id)})`)

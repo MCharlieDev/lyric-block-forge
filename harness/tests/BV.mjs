@@ -700,6 +700,13 @@ export default async function testBV(cdp, checks) {
     await closeAnySheet()
     const rowL = await clickLyricRow(sl0, visibleForStamp)
     const cursorAfterRowL = await ev(cdp, '__lrc.wordCursor()')
+    // 新不变量：行级 = min(全部字级)。demo 基线行首 12120 > 首字 12008，
+    // 先按不变量写一次首字把行级修平，保证本用例「行级逐项不变」的前提成立。
+    const wordsLPre = await ev(cdp, `__lrc.wordTimes(${J(sl0)})`)
+    if (Array.isArray(wordsLPre) && wordsLPre[0] !== null) {
+      await ev(cdp, `__lrc.store.getState().stampWordAt(${J(sl0)}, 0, ${wordsLPre[0]})`)
+      await sleep(40)
+    }
     const timesLBefore = await ev(cdp, `__lrc.times(${J(sl0)})`)
     const X_L = 14000
     await ev(cdp, `__lrc.store.getState().setWordCursor(${J(sl0)}, 1)`)

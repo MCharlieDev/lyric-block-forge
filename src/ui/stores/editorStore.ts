@@ -28,6 +28,7 @@ import { useSettingsStore } from './settingsStore'
 import { formatDuration, formatTimecode } from '../utils/format'
 import type { EditorState, SelectionState } from './editorTypes'
 import { lineIsMovable, selectVisibleLines } from './editorSelectors'
+import { resolveSyncedLineTime } from './lineWordSync'
 
 export type { LogTab, PlaybackState, SelectionState, ArchivedDisplay, LogViewState, LineTextPatch, EditorState } from './editorTypes'
 export { selectVisibleLines, buildExportText, lineIsMovable, selectVisibleEntries } from './editorSelectors'
@@ -443,11 +444,16 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     const values: Array<{ lineId: string; wordIndex: number | null; timeMs: number }> = [
       { lineId, wordIndex, timeMs: landedMs },
     ]
-    // 首字且行级还没打轴：同一条 absolute 里把行级一起落上。
-    // 未打轴行的块起点是占位值，不写行级会让字卡坐标错位；
-    // 同条日志保证「行级 + 首字」撤销一步就全部回退（与 setLineStartWithPush 同口径）。
-    if (wordIndex === 0 && getReplayedLineTime(replay, lineId) === null) {
-      values.push({ lineId, wordIndex: null, timeMs: landedMs })
+    // 行级统一由「全部字级的最小值」派生：不再只认首字。
+    // 同一条 absolute 日志写入行级，保证「行级 + 字级」一步撤销一起回退。
+    const currentLineTime = getReplayedLineTime(replay, lineId)
+    const syncedLineTime = resolveSyncedLineTime(
+      currentLineTime,
+      line.wordTimestamps.map((_, index) => getReplayedWordTime(replay, lineId, index)),
+      [{ wordIndex, timeMs: landedMs }],
+    )
+    if (syncedLineTime !== null && syncedLineTime !== currentLineTime) {
+      values.push({ lineId, wordIndex: null, timeMs: syncedLineTime })
     }
     const next = appendOperation(log, {
       kind: 'word-timestamp',
@@ -616,18 +622,19 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         wordText: value.wordText,
       }))
     if (changes.length === 0) return null
-    // 首字早于当前行级时间：同一条 absolute 记录里把行级一起拉到首字时间。
-    // 行级未打轴（currentLineTime === null）时无可比对象，不联动。
-    const firstWord = changes.find((value) => value.wordIndex === 0)
+    // 行级统一由「全部字级的最小值」派生：全量 changes 一起算，不再只看首字。
     const currentLineTime = getReplayedLineTime(replay, lineId)
-    const clampedLineTimeMs =
-      firstWord !== undefined && currentLineTime !== null && firstWord.timeMs < currentLineTime
-        ? firstWord.timeMs
-        : null
+    const syncedLineTime = resolveSyncedLineTime(
+      currentLineTime,
+      line.wordTimestamps.map((_, index) => getReplayedWordTime(replay, lineId, index)),
+      changes,
+    )
+    const syncedLineValueMs =
+      syncedLineTime !== null && syncedLineTime !== currentLineTime ? syncedLineTime : null
     const absoluteValues =
-      clampedLineTimeMs === null
+      syncedLineValueMs === null
         ? changes
-        : [...changes, { lineId, wordIndex: null, timeMs: clampedLineTimeMs }]
+        : [...changes, { lineId, wordIndex: null, timeMs: syncedLineValueMs }]
     const next = appendOperation(log, {
       kind: 'word-timestamp',
       scope: {
@@ -637,13 +644,13 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       },
       delta: { mode: 'absolute', values: absoluteValues },
       description:
-        clampedLineTimeMs === null
+        syncedLineValueMs === null
           ? `字级微调「${line.text}」（${changes.length} 处）`
           : `字级微调并拉齐行头「${line.text}」（${changes.length} 处）`,
       baseVersion: document.version,
     })
     set({ log: next, replay: computeReplay(document, next) })
-    return clampedLineTimeMs
+    return syncedLineValueMs
   },
 
   nudgeWordsByOffset: (lineId, wordIndices, deltaMs) => {
@@ -661,27 +668,20 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       .filter((index) => getReplayedWordTime(replay, lineId, index) !== null)
     if (validIndices.length === 0) return
     const currentLineTime = getReplayedLineTime(replay, lineId)
-    const currentFirstWordTime = getReplayedWordTime(replay, lineId, 0)
-    const targetFirstTime = currentFirstWordTime === null ? null : currentFirstWordTime + offsetMs
-    // 未打轴的行没有行级时间可比，无法判定越界，按普通平移处理
-    const needsSyncLine =
-      validIndices.includes(0) &&
-      targetFirstTime !== null &&
-      currentLineTime !== null &&
-      targetFirstTime < currentLineTime
-    // 越界联动时，同批被拖拽的其余字也必须按同一偏移平移，
-    // 否则它们会留在原地、与首字撕裂
-    const otherWordValues: Array<{ lineId: string; wordIndex: number; timeMs: number }> = []
-    if (needsSyncLine) {
-      for (const index of validIndices) {
-        if (index === 0) continue
-        const originalTime = getReplayedWordTime(replay, lineId, index)
-        if (originalTime === null) continue
-        otherWordValues.push({ lineId, wordIndex: index, timeMs: originalTime + offsetMs })
-      }
-    }
+    // 本次平移后的完整预测：被拖的字按 offset 前进，其余字保持原值。
+    const predicted = validIndices.flatMap((index) => {
+      const originalTime = getReplayedWordTime(replay, lineId, index)
+      return originalTime === null ? [] : [{ wordIndex: index, timeMs: originalTime + offsetMs }]
+    })
+    const syncedLineTime = resolveSyncedLineTime(
+      currentLineTime,
+      line.wordTimestamps.map((_, index) => getReplayedWordTime(replay, lineId, index)),
+      predicted,
+    )
+    const syncedLineValueMs =
+      syncedLineTime !== null && syncedLineTime !== currentLineTime ? syncedLineTime : null
     const next =
-      needsSyncLine && targetFirstTime !== null
+      syncedLineValueMs !== null
         ? appendOperation(log, {
             kind: 'word-timestamp',
             scope: {
@@ -693,9 +693,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
               mode: 'absolute',
               values: [
                 // wordIndex === null 是 core 契约里的"行级时间戳"
-                { lineId, wordIndex: null, timeMs: targetFirstTime },
-                { lineId, wordIndex: 0, timeMs: targetFirstTime },
-                ...otherWordValues,
+                { lineId, wordIndex: null, timeMs: syncedLineValueMs },
+                ...predicted.map((value) => ({ lineId, ...value })),
               ],
             },
             description: `字级平移并拉齐行头「${line.text}」（${offsetMs > 0 ? '+' : ''}${offsetMs}ms）`,

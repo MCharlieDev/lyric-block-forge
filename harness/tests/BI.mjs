@@ -691,4 +691,131 @@ export default async function testBI(cdp, checks) {
     Array.isArray(wordsP) && wordsP[0] === 13000 + deltaP && chipP === mini(wordsP[0]),
     JSON.stringify({ chipP, wordsP, deltaP }),
   )
+
+  // ---------- BI.u / BI.v / BI.w：行级 = min(全部字级) 不变量 ----------
+  // 关掉吸附，保证位移与期望值严格按像素换算，不受播放头 / 邻行时间干扰。
+  await ev(cdp, '__lrc.updateSettings({ snapEnabled: false })')
+  await sleep(40)
+
+  // BI.u：行级 13000、拖第 2 字（14000）到早于行级 → 行级被拉到该字时间
+  await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l0)})`)
+  await ev(
+    cdp,
+    `__lrc.store.getState().setWordTimestamps(${J(l0)}, [
+      { wordIndex: 0, timeMs: 13000 },
+      { wordIndex: 1, timeMs: 14000 },
+    ])`,
+  )
+  await sleep(40)
+  const baseU = await ev(cdp, `({ times: __lrc.times(${J(l0)}), words: __lrc.wordTimes(${J(l0)}) })`)
+  const viewU = await setView(cdp, 12500, 2600)
+  const ppmsU = viewU.info && viewU.info.pixelsPerMs ? viewU.info.pixelsPerMs : 0
+  const chipU = await ev(cdp, `__lrc.chipRect(${J(l0)}, 1)`)
+  let deltaU = 0
+  let wordsU = null
+  let timesU = null
+  let lastU = null
+  if (chipU !== null && ppmsU > 0) {
+    const ux = Math.round(chipU.x)
+    const uy = Math.round(chipU.y)
+    const dxU = Math.max(8, Math.round(1100 * ppmsU))
+    // 向左拖动：Δms 取负，期望值 = 14000 + deltaU
+    deltaU = -Math.round(dxU / ppmsU)
+    await mouse(cdp, 'mousePressed', ux, uy, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', ux - dxU, uy, { buttons: 1, button: 'left' })
+    await sleep(35)
+    await mouse(cdp, 'mouseReleased', ux - dxU, uy, { buttons: 0 })
+    await sleep(100)
+    wordsU = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+    timesU = await ev(cdp, `__lrc.times(${J(l0)})`)
+    lastU = await ev(cdp, '__lrc.last()')
+  }
+  assert(
+    checks,
+    'BI.u 拖第 2 字到早于行级 → 行级变为该字时间（不再只认首字）',
+    baseU.times.length === 1 &&
+      baseU.times[0] === 13000 &&
+      Array.isArray(wordsU) &&
+      wordsU[1] === 14000 + deltaU &&
+      timesU.length === 1 &&
+      timesU[0] === 14000 + deltaU &&
+      timesU[0] < 13000 &&
+      lastU !== null &&
+      lastU.kind === 'word-timestamp' &&
+      lastU.delta.mode === 'absolute',
+    JSON.stringify({ baseU, deltaU, wordsU, timesU, last: lastU && lastU.delta }),
+  )
+
+  // BI.v：行级为空时先打第 2 个字 → 行级 = 该字时间
+  await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l0)})`)
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+  await ev(cdp, `__lrc.store.getState().setWordCursor(${J(l0)}, 1)`)
+  await ev(cdp, '__lrc.store.getState().setPlayhead(15000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  const wordsV = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  const timesV = await ev(cdp, `__lrc.times(${J(l0)})`)
+  const lastV = await ev(cdp, '__lrc.last()')
+  assert(
+    checks,
+    'BI.v 行级为空时先打第 2 字 → 行级 = 该字时间',
+    Array.isArray(wordsV) &&
+      wordsV[0] === null &&
+      wordsV[1] === 15000 &&
+      timesV.length === 1 &&
+      timesV[0] === 15000 &&
+      lastV !== null &&
+      lastV.kind === 'word-timestamp' &&
+      lastV.delta.mode === 'absolute',
+    JSON.stringify({ wordsV, timesV, last: lastV && lastV.delta }),
+  )
+
+  // BI.w：行级 10000、拖第 2 字到 10500（仍晚于行级）→ 行级不变，日志走 offset
+  await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l0)})`)
+  await ev(
+    cdp,
+    `__lrc.store.getState().setWordTimestamps(${J(l0)}, [
+      { wordIndex: 0, timeMs: 10000 },
+      { wordIndex: 1, timeMs: 10400 },
+    ])`,
+  )
+  await sleep(40)
+  const viewW = await setView(cdp, 9500, 2600)
+  const ppmsW = viewW.info && viewW.info.pixelsPerMs ? viewW.info.pixelsPerMs : 0
+  const chipW = await ev(cdp, `__lrc.chipRect(${J(l0)}, 1)`)
+  let deltaW = 0
+  let wordsW = null
+  let timesW = null
+  let lastW = null
+  if (chipW !== null && ppmsW > 0) {
+    const wx = Math.round(chipW.x)
+    const wy = Math.round(chipW.y)
+    const dxW = Math.max(6, Math.round(100 * ppmsW))
+    deltaW = Math.round(dxW / ppmsW)
+    await mouse(cdp, 'mousePressed', wx, wy, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', wx + dxW, wy, { buttons: 1, button: 'left' })
+    await sleep(35)
+    await mouse(cdp, 'mouseReleased', wx + dxW, wy, { buttons: 0 })
+    await sleep(100)
+    wordsW = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+    timesW = await ev(cdp, `__lrc.times(${J(l0)})`)
+    lastW = await ev(cdp, '__lrc.last()')
+  }
+  assert(
+    checks,
+    'BI.w 拖第 2 字仍晚于行级 → 行级不变且日志为 offset',
+    Array.isArray(wordsW) &&
+      wordsW[1] === 10400 + deltaW &&
+      timesW.length === 1 &&
+      timesW[0] === 10000 &&
+      lastW !== null &&
+      lastW.kind === 'word-timestamp' &&
+      lastW.delta.mode === 'offset' &&
+      Array.isArray(lastW.scope.lineIds) &&
+      lastW.scope.lineIds.length === 0,
+    JSON.stringify({ deltaW, wordsW, timesW, last: lastW && { delta: lastW.delta, scope: lastW.scope } }),
+  )
+
+  await ev(cdp, '__lrc.updateSettings({ snapEnabled: true })')
 }
