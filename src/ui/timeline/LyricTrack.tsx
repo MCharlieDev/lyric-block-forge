@@ -25,7 +25,13 @@ import { deriveDisplayChips } from './displayChips'
 import { layoutRows, type RowLayoutItem } from './rowLayout'
 import { measureLineWidths } from './textMeasure'
 import { formatMiniTime, formatTimecode } from '../utils/format'
-import { beginTimePreview, endTimePreview, updateTimePreview } from '../utils/timePreview'
+import {
+  beginTimePreview,
+  beginTimePreviewFor,
+  endTimePreview,
+  updateTimePreview,
+  updateTimePreviewAbsolute,
+} from '../utils/timePreview'
 import { adaptiveGridMs } from './timeMap'
 import {
   lineIsMovable,
@@ -718,10 +724,12 @@ export function LyricTrack() {
         session.lineStartInner.style.transform = `translate3d(${-offsetPx}px, 0, 0)`
       }
       showGuide(snappedMs ?? session.pressedStartMs + offsetPx / snapshot.pixelsPerMs)
-      updateTimePreview(
-        snappedMs === null
-          ? Math.round(offsetPx / snapshot.pixelsPerMs)
-          : Math.round(snappedMs - session.pressedStartMs),
+      // 预览 = 落点：块头 / 列表显示新行首；字卡被「抬到新起点」——在新起点之前的才前移。
+      // 同一 scope 里既有 timecode（块头、列表）也有 mini（字卡），按格式分别求值。
+      const targetStartMs =
+        snappedMs ?? session.pressedStartMs + Math.round(offsetPx / snapshot.pixelsPerMs)
+      updateTimePreviewAbsolute((baseMs, format) =>
+        format === 'mini' ? Math.max(baseMs, targetStartMs) : targetStartMs,
       )
       return
     }
@@ -730,6 +738,9 @@ export function LyricTrack() {
       if (!session.dragging) {
         if (Math.abs(rawPx) <= DRAG_THRESHOLD_PX) return
         session.dragging = true
+        // 字卡拖动只预览被按的这张卡（非组首卡没有时间 span，收集为空即无预览）
+        const timeSpan = session.wordChipEl?.querySelector<HTMLElement>('[data-preview-time]')
+        beginTimePreviewFor(timeSpan === null || timeSpan === undefined ? [] : [timeSpan])
         if (session.wordChipEl !== undefined) {
           session.wordChipEl.style.zIndex = '10'
           session.wordChipEl.style.cursor = 'grabbing'
@@ -738,6 +749,7 @@ export function LyricTrack() {
       if (session.wordChipEl !== undefined) {
         session.wordChipEl.style.transform = `translate3d(${rawPx}px, 0, 0)`
       }
+      updateTimePreview(Math.max(Math.round(rawPx / snapshot.pixelsPerMs), -session.minStartMs))
       return
     }
     if (!session.dragging) {
@@ -835,6 +847,7 @@ export function LyricTrack() {
     if (session.mode === 'word') {
       if (!session.dragging) {
         clearSessionStyles(session)
+        endTimePreview(true)
         // 先补选区：选中会按行级重新派生游标（落首字）
         handleSelectBlock(session.pressedLineId, session.modifiers)
         // 再把游标钉回被点的字卡（仅当活动行仍是本行；Ctrl 减选后活动行已不在本行，不钉）
@@ -857,12 +870,13 @@ export function LyricTrack() {
         -session.minStartMs,
       )
       clearSessionStyles(session)
-      if (
-        Math.abs(deltaMs) >= DRAG_MIN_DELTA_MS &&
-        session.wordLineId !== undefined &&
-        session.wordIndices !== undefined
-      ) {
-        nudgeWordsByOffset(session.wordLineId, session.wordIndices, deltaMs)
+      const wordLineId = session.wordLineId
+      const wordIndices = session.wordIndices
+      const submitted = Math.abs(deltaMs) >= DRAG_MIN_DELTA_MS
+      // 提交后真值交给 store 重渲染；未提交（|Δ|<10ms）必须复原，否则文本停在预览值
+      endTimePreview(!(submitted && wordLineId !== undefined && wordIndices !== undefined))
+      if (submitted && wordLineId !== undefined && wordIndices !== undefined) {
+        nudgeWordsByOffset(wordLineId, wordIndices, deltaMs)
       }
       // 活动行跟随被拖行（夹到 0 / 未越阈值也跟）：字卡落点统一走选区单源
       if (session.wordLineId !== undefined && session.wordIndices !== undefined) {

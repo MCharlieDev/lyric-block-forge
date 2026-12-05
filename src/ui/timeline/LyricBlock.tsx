@@ -252,7 +252,16 @@ export function LyricBlock({
                   }}
                 >
                   {head ? (
-                    <span className={timeTextClass}>{formatMiniTime(chip.timeMs)}</span>
+                    // 拖拽实时预览标记：与块头 / 列表时间列同一套 data 契约，格式为紧凑态。
+                    // 未打轴（timeMs 为 null）显示 `--`，没有可偏移的基准值，不参与预览。
+                    <span
+                      className={timeTextClass}
+                      data-preview-time={chip.timeMs === null ? undefined : ''}
+                      data-base-ms={chip.timeMs ?? undefined}
+                      data-preview-format={chip.timeMs === null ? undefined : 'mini'}
+                    >
+                      {formatMiniTime(chip.timeMs)}
+                    </span>
                   ) : (
                     // 组内非首卡不显示时间：用等高占位保住字行垂直位置与首卡一致
                     <span className="text-[9px] leading-none">&nbsp;</span>

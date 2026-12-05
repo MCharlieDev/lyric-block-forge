@@ -508,4 +508,187 @@ export default async function testBI(cdp, checks) {
       JSON.stringify({ pushedTo, lineJ, wordsJ, last: lastJ && lastJ.kind }),
     )
   }
+
+  // ---------- BI.n / BI.o / BI.p：拖拽时间预览三处同源 ----------
+  // 读数一律走 DOM 文本（字卡 chip 的 textContent 形如 `13.100你`），不新增探针函数。
+  const mini = (ms) => {
+    if (ms === null || ms === undefined) return '--'
+    const safe = Math.max(0, ms)
+    const pad = (value, width) => String(value).padStart(width, '0')
+    return `${pad(Math.floor((safe % 60000) / 1000), 2)}.${pad(Math.floor(safe % 1000), 3)}`
+  }
+  const chipText = (lineId, wordIndex) =>
+    ev(
+      cdp,
+      `(function(){
+        var b = __lrc.block(${J(lineId)});
+        if (!b) return null;
+        var chips = b.querySelectorAll('[data-word-chip][data-chip-time-ms]');
+        for (var i = 0; i < chips.length; i++) {
+          var raw = chips[i].getAttribute('data-chip-indices') || '';
+          var indices = raw === '' ? [] : raw.split(',').map(Number);
+          if (indices.indexOf(${wordIndex}) >= 0) return chips[i].textContent;
+        }
+        return null;
+      })()`,
+    )
+  const chipMini = async (lineId, wordIndex) => {
+    const text = await chipText(lineId, wordIndex)
+    const matched = typeof text === 'string' ? text.match(/^\d{2}\.\d{3}/) : null
+    return matched === null ? null : matched[0]
+  }
+  const rebuildL0 = async () => {
+    await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l0)})`)
+    await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+    await ev(cdp, '__lrc.store.getState().setPlayhead(13000)')
+    await keyPress(cdp, 'Space', ' ', 32)
+    await ev(cdp, '__lrc.store.getState().setPlayhead(14000)')
+    await keyPress(cdp, 'Space', ' ', 32)
+  }
+
+  // BI.n：拖块体 → 每张字卡的时间文本按同一位移更新；松手后与库一致
+  await rebuildL0()
+  const viewN = await setView(cdp, 12800, 2600)
+  const ppmsN = viewN.info && viewN.info.pixelsPerMs ? viewN.info.pixelsPerMs : 0
+  const rectN = await ev(cdp, `__lrc.rect(${J(l0)})`)
+  assert(
+    checks,
+    'BI.n 命中块体与视口几何',
+    rectN !== null && ppmsN > 0,
+    JSON.stringify({ rectN, ppmsN }),
+  )
+  let movedN = false
+  let midN = null
+  let deltaN = 0
+  if (rectN !== null && ppmsN > 0) {
+    const nx = Math.round(rectN.left + rectN.width / 2)
+    // 块体底部避开字卡与行首手柄
+    const ny = Math.round(rectN.top + rectN.height - 8)
+    deltaN = Math.round(100 * ppmsN)
+    const dxN = Math.max(6, deltaN)
+    deltaN = Math.round(dxN / ppmsN)
+    await mouse(cdp, 'mousePressed', nx, ny, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', nx + dxN, ny, { buttons: 1, button: 'left' })
+    await sleep(35)
+    midN = { w0: await chipMini(l0, 0), w1: await chipMini(l0, 1) }
+    await mouse(cdp, 'mouseReleased', nx + dxN, ny, { buttons: 0 })
+    await sleep(100)
+    movedN = true
+  }
+  const wordsN = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  const chipN = { w0: await chipMini(l0, 0), w1: await chipMini(l0, 1) }
+  assert(
+    checks,
+    'BI.n 块拖动中字卡时间实时预览（base+位移）',
+    movedN &&
+      midN !== null &&
+      midN.w0 === mini(13000 + deltaN) &&
+      midN.w1 === mini(14000 + deltaN),
+    JSON.stringify({ midN, deltaN, expect: [mini(13000 + deltaN), mini(14000 + deltaN)] }),
+  )
+  assert(
+    checks,
+    'BI.n 块拖动松手后字卡文本与库一致',
+    movedN &&
+      Array.isArray(wordsN) &&
+      chipN.w0 === mini(wordsN[0]) &&
+      chipN.w1 === mini(wordsN[1]),
+    JSON.stringify({ chipN, wordsN }),
+  )
+
+  // BI.o：拖字卡本体 → 该卡文本实时变化；拖动中 Esc → 文本复原且库未变
+  await rebuildL0()
+  const viewO = await setView(cdp, 12800, 2600)
+  const ppmsO = viewO.info && viewO.info.pixelsPerMs ? viewO.info.pixelsPerMs : 0
+  const chipO = await ev(cdp, `__lrc.chipRect(${J(l0)}, 0)`)
+  assert(
+    checks,
+    'BI.o 命中字卡',
+    chipO !== null && ppmsO > 0,
+    JSON.stringify({ chipO, ppmsO }),
+  )
+  let midO = null
+  let afterEscO = null
+  let deltaO = 0
+  let wordsO = null
+  if (chipO !== null && ppmsO > 0) {
+    const ox = Math.round(chipO.x)
+    const oy = Math.round(chipO.y)
+    const dxO = Math.max(6, Math.round(80 * ppmsO))
+    deltaO = Math.round(dxO / ppmsO)
+    await mouse(cdp, 'mousePressed', ox, oy, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', ox + dxO, oy, { buttons: 1, button: 'left' })
+    await sleep(35)
+    midO = await chipMini(l0, 0)
+    await keyPress(cdp, 'Escape', 'Escape', 27)
+    await sleep(60)
+    afterEscO = await chipMini(l0, 0)
+    await mouse(cdp, 'mouseReleased', ox + dxO, oy, { buttons: 0 })
+    await sleep(80)
+    wordsO = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  }
+  assert(
+    checks,
+    'BI.o 字卡拖动中文本跟随位移',
+    midO !== null && midO === mini(13000 + deltaO),
+    JSON.stringify({ midO, deltaO }),
+  )
+  assert(
+    checks,
+    'BI.o 拖动中 Esc → 文本复原且库未变',
+    afterEscO === mini(13000) &&
+      Array.isArray(wordsO) &&
+      wordsO[0] === 13000 &&
+      wordsO[1] === 14000,
+    JSON.stringify({ afterEscO, wordsO }),
+  )
+
+  // BI.p：拖行首 → 本行第一张字卡显示新行首时间；松手后与库一致
+  await rebuildL0()
+  const viewP = await setView(cdp, 12800, 2600)
+  const ppmsP = viewP.info && viewP.info.pixelsPerMs ? viewP.info.pixelsPerMs : 0
+  const handleP = await ev(
+    cdp,
+    `(function(){
+      var b = __lrc.block(${J(l0)});
+      if (!b) return null;
+      var h = b.querySelector('[data-line-start-handle]');
+      if (!h) return null;
+      var r = h.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`,
+  )
+  let midP = null
+  let deltaP = 0
+  let wordsP = null
+  let chipP = null
+  if (handleP !== null && ppmsP > 0) {
+    const px = Math.round(handleP.x)
+    const py = Math.round(handleP.y)
+    const dxP = Math.max(8, Math.round(500 * ppmsP))
+    deltaP = Math.round(dxP / ppmsP)
+    await mouse(cdp, 'mousePressed', px, py, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', px + dxP, py, { buttons: 1, button: 'left' })
+    await sleep(35)
+    midP = await chipMini(l0, 0)
+    await mouse(cdp, 'mouseReleased', px + dxP, py, { buttons: 0 })
+    await sleep(100)
+    wordsP = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+    chipP = await chipMini(l0, 0)
+  }
+  assert(
+    checks,
+    'BI.p 行首拖动中第一张字卡显示新行首时间',
+    midP !== null && midP === mini(13000 + deltaP),
+    JSON.stringify({ midP, deltaP }),
+  )
+  assert(
+    checks,
+    'BI.p 行首拖动松手后字卡文本与库一致',
+    Array.isArray(wordsP) && wordsP[0] === 13000 + deltaP && chipP === mini(wordsP[0]),
+    JSON.stringify({ chipP, wordsP, deltaP }),
+  )
 }
