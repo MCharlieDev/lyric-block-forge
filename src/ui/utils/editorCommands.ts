@@ -224,7 +224,8 @@ function resolveActiveLine(
  * - 当前行**有**字级数据 → 给游标所在的字打轴：
  *   - 游标为空 / 不属于本行 / 越界 → 从首字开始；
  *   - 打到本行最后一个字后，游标被清空，这里顺延到下一可见行：
- *     下一行有字级 → 游标落其首字；无字级 → 保持清空（下一拍按行打）。
+ *     下一行有字级 → 游标落其首字；无字级 → 保持清空（下一拍按行打）；
+ *     已是最后一个可见行 → 清空选中与游标（再按空格无落点，静默无变化）。
  *
  * 行解析分两段：优先活动行（必须在可见行内）；为空时回退字级游标所在行并补选区，
  * 修掉历史遗留的「有游标无选区」非法态。两段都不可用则静默返回。
@@ -263,7 +264,11 @@ export function stampAtCursor(adapters: AdapterContext): void {
   const after = useEditorStore.getState()
   if (after.wordCursor !== null) return
   const next = visible[visible.findIndex((item) => item.id === line.id) + 1]
-  if (next === undefined) return
+  if (next === undefined) {
+    // 末行末字：没有下一可见行 → 清空选区与字级游标，再按空格无落点
+    after.clearLineSelection()
+    return
+  }
   after.selectLine(next.id)
 }
 
@@ -286,7 +291,8 @@ export const NUDGE_STEP_MS = 10
  * - 没有可见行：静默返回；
  * - 没有选中行，**或**选中行已被删除（不在可见行里）：都视同"无选中"，
  *   选中第一可见行。选中行被删后静默不动会让用户卡住、没有恢复路径；
- * - 已在首 / 末可见行：不动（不清空选中）。
+ * - 已在首 / 末可见行：真的没有下一可见行时清空选中与字级游标（`Ctrl+↑/↓`
+ *   的 `keepSelection` 模式除外，保选区语义优先）。
  *
  * @param direction `-1` 上一行，`1` 下一行
  * @param options.keepSelection `true`（`Ctrl+↑/↓`）→ 只挪光标、**保选区**并重设
@@ -333,7 +339,12 @@ export function moveSelection(
   }
 
   const target = visible[currentIndex + direction]
-  if (target === undefined) return
+  if (target === undefined) {
+    // 末行继续 ↓ / 首行继续 ↑：没有下一可见行 → 清空选区与字级游标。
+    // keepSelection 是「只挪光标、保选区」，无落点时保持原样。
+    if (options.keepSelection !== true) store.clearLineSelection()
+    return
+  }
   commit(target.id)
   // 光标与选中同步后，游标跟着落点行：有字级 → 进入方向的端字；无字级 → 清空（整行打轴）
   if (target.wordTimestamps.length > 0) {

@@ -160,11 +160,15 @@ export default async function testBI(cdp, checks) {
 
   await keyPress(cdp, 'ArrowUp', 'ArrowUp', 38)
   const c5 = await ev(cdp, '__lrc.wordCursor()')
+  const s5 = await ev(cdp, '__lrc.sel()')
   assert(
     checks,
-    'BI.c 首行首字向上 → 原地不动',
-    c5 !== null && c5.lineId === l0 && c5.wordIndex === 0,
-    JSON.stringify(c5),
+    'BI.c 首行首字向上 → 无上一可见行，清空选区与游标',
+    c5 === null &&
+      s5.lineIds.length === 0 &&
+      s5.activeLineId === null &&
+      s5.anchorLineId === null,
+    JSON.stringify({ c5, s5 }),
   )
 
   // ---------- BI.d：放大态点字卡设游标；缩小态同一游标仍生效 ----------
@@ -815,6 +819,164 @@ export default async function testBI(cdp, checks) {
       Array.isArray(lastW.scope.lineIds) &&
       lastW.scope.lineIds.length === 0,
     JSON.stringify({ deltaW, wordsW, timesW, last: lastW && { delta: lastW.delta, scope: lastW.scope } }),
+  )
+
+  // ---------- BI.x / BI.y / BI.z / BI.aa / BI.ab：选中位置与边界清空规则 ----------
+  const l2 = ids[2]
+  const l3 = ids[3]
+
+  // BI.x 阶段一：无选中按 ↓ → 首可见行；该行有字位 → 落首字
+  await ev(cdp, '__lrc.store.getState().clearLineSelection()')
+  await keyPress(cdp, 'ArrowDown', 'ArrowDown', 40)
+  const xSel1 = await ev(cdp, '__lrc.sel()')
+  const xCursor1 = await ev(cdp, '__lrc.wordCursor()')
+  const visibleX = await ev(cdp, '__lrc.visibleIds()')
+
+  // BI.y：停在最后一行按 ↓ → 选区四字段全空、日志不新增
+  const lastX = visibleX[visibleX.length - 1]
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(lastX)})`)
+  await ev(cdp, '__lrc.store.getState().setWordCursor(null)')
+  const logYBefore = await ev(cdp, '__lrc.logLen()')
+  await keyPress(cdp, 'ArrowDown', 'ArrowDown', 40)
+  const ySel = await ev(cdp, '__lrc.sel()')
+  const yCursor = await ev(cdp, '__lrc.wordCursor()')
+  const logYAfter = await ev(cdp, '__lrc.logLen()')
+  assert(
+    checks,
+    'BI.y 末行按 ↓ → 选区四字段全空且日志不新增',
+    ySel.lineIds.length === 0 &&
+      ySel.activeLineId === null &&
+      ySel.anchorLineId === null &&
+      yCursor === null &&
+      logYAfter === logYBefore,
+    JSON.stringify({ ySel, yCursor, logYBefore, logYAfter }),
+  )
+
+  // BI.z：点有字级的行体 → activeLineId = 该行、wordCursor = 首字
+  // l2 是 BI.i 在回放层切成三段的行：先把游标点到第 3 字，再点行体验证不残留
+  const wordsZ = await replayWordTimes(l2)
+  const zFirst = wordsZ[0] ?? 0
+  const zLast = wordsZ[wordsZ.length - 1] ?? zFirst
+  await setView(cdp, Math.max(0, zFirst - 400), Math.max(1200, zLast - zFirst + 800))
+  const chipZ = await ev(cdp, `__lrc.chipRect(${J(l2)}, 2)`)
+  if (chipZ !== null) {
+    const zx = Math.round(chipZ.x)
+    const zy = Math.round(chipZ.y)
+    await mouse(cdp, 'mousePressed', zx, zy, { buttons: 1 })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', zx, zy, { buttons: 0 })
+    await sleep(40)
+  }
+  const zCursorChip = await ev(cdp, '__lrc.wordCursor()')
+  const rectZ = await ev(cdp, `__lrc.rect(${J(l2)})`)
+  if (rectZ !== null) {
+    // word 模式的字卡从 top-1 铺到 bottom-0，整块下部都是字卡；
+    // 只有顶部 4px 拖动横条是行体空白（命中它不是字卡，按行体点选处理）。
+    const bx = Math.round(rectZ.left + Math.max(24, Math.min(rectZ.width / 2, 200)))
+    const by = Math.round(rectZ.top + 2)
+    await mouse(cdp, 'mousePressed', bx, by, { buttons: 1 })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', bx, by, { buttons: 0 })
+    await sleep(80)
+  }
+  const zSelBody = await ev(cdp, '__lrc.sel()')
+  const zCursorBody = await ev(cdp, '__lrc.wordCursor()')
+  assert(
+    checks,
+    'BI.z 点有字级行体 → 活动行 = 该行、游标回到首字（不残留第 3 字）',
+    chipZ !== null &&
+      zCursorChip !== null && zCursorChip.lineId === l2 && zCursorChip.wordIndex === 2 &&
+      rectZ !== null &&
+      zSelBody.activeLineId === l2 &&
+      zCursorBody !== null && zCursorBody.lineId === l2 && zCursorBody.wordIndex === 0,
+    JSON.stringify({ chipZ, zCursorChip, rectZ, zSelBody, zCursorBody }),
+  )
+
+  // BI.ab：非末行末字按空格 → 换行：活动行 = 下一可见行，游标按下一行有无字位派生
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+  await ev(cdp, `__lrc.store.getState().setWordCursor(${J(l0)}, 1)`)
+  await ev(cdp, '__lrc.store.getState().setPlayhead(28000)')
+  const logABBefore = await ev(cdp, '__lrc.logLen()')
+  await keyPress(cdp, 'Space', ' ', 32)
+  const wordsAB = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  const logABAfter = await ev(cdp, '__lrc.logLen()')
+  const selAB = await ev(cdp, '__lrc.sel()')
+  const cursorAB = await ev(cdp, '__lrc.wordCursor()')
+  const visibleAB = await ev(cdp, '__lrc.visibleIds()')
+  assert(
+    checks,
+    'BI.ab 非末行末字按空格 → 换行到下一可见行、游标按该行有无字位派生',
+    Array.isArray(wordsAB) &&
+      wordsAB[1] === 28000 &&
+      logABAfter === logABBefore + 1 &&
+      selAB.activeLineId === visibleAB[1] &&
+      cursorAB === null,
+    JSON.stringify({ wordsAB, logABBefore, logABAfter, selAB, cursorAB, visibleAB }),
+  )
+
+  // BI.aa：末行末字按空格 → 落盘后四字段全空；再按一次空格无变化
+  const l3Text = (await ev(cdp, '__lrc.texts()'))[3]
+  const n3 = l3Text.length
+  const cutA1 = Math.floor(n3 / 3)
+  const cutA2 = Math.floor((2 * n3) / 3)
+  const segsAA = [
+    { start: 0, end: cutA1, text: l3Text.slice(0, cutA1) },
+    { start: cutA1, end: cutA2, text: l3Text.slice(cutA1, cutA2) },
+    { start: cutA2, end: n3, text: l3Text.slice(cutA2) },
+  ]
+  await ev(cdp, `__lrc.store.getState().commitWordSegments(${J(l3)}, ${J(segsAA)})`)
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l3)})`)
+  await ev(cdp, `__lrc.store.getState().setWordCursor(${J(l3)}, 2)`)
+  await ev(cdp, '__lrc.store.getState().setPlayhead(31000)')
+  const logAABefore = await ev(cdp, '__lrc.logLen()')
+  await keyPress(cdp, 'Space', ' ', 32)
+  const wordsAA = await replayWordTimes(l3)
+  const logAAAfter = await ev(cdp, '__lrc.logLen()')
+  const selAA = await ev(cdp, '__lrc.sel()')
+  const cursorAA = await ev(cdp, '__lrc.wordCursor()')
+  const docAA = await ev(cdp, 'JSON.stringify(__lrc.store.getState().document)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  const logAA2 = await ev(cdp, '__lrc.logLen()')
+  const docAA2 = await ev(cdp, 'JSON.stringify(__lrc.store.getState().document)')
+  assert(
+    checks,
+    'BI.aa 末行末字按空格 → 落盘且四字段全空；再按空格无变化',
+    Array.isArray(wordsAA) &&
+      wordsAA[2] === 31000 &&
+      logAAAfter === logAABefore + 1 &&
+      selAA.lineIds.length === 0 &&
+      selAA.activeLineId === null &&
+      selAA.anchorLineId === null &&
+      cursorAA === null &&
+      logAA2 === logAAAfter &&
+      docAA2 === docAA,
+    JSON.stringify({
+      wordsAA,
+      logAABefore,
+      logAAAfter,
+      selAA,
+      cursorAA,
+      logAA2,
+      docSame: docAA2 === docAA,
+    }),
+  )
+
+  // BI.x 阶段二：删掉首行，使首可见行无字位 → 无选中按 ↓ 游标为 null
+  await ev(cdp, `__lrc.store.getState().removeLine(${J(visibleX[0])})`)
+  await ev(cdp, '__lrc.store.getState().clearLineSelection()')
+  await keyPress(cdp, 'ArrowDown', 'ArrowDown', 40)
+  const xSel2 = await ev(cdp, '__lrc.sel()')
+  const xCursor2 = await ev(cdp, '__lrc.wordCursor()')
+  const visibleX2 = await ev(cdp, '__lrc.visibleIds()')
+  assert(
+    checks,
+    'BI.x 无选中按 ↓ → 首可见行（有字位落首字；无字位游标 null）',
+    visibleX[0] === l0 &&
+      xSel1.activeLineId === l0 &&
+      xCursor1 !== null && xCursor1.lineId === l0 && xCursor1.wordIndex === 0 &&
+      xSel2.activeLineId === visibleX2[0] &&
+      xCursor2 === null,
+    JSON.stringify({ visibleX, xSel1, xCursor1, visibleX2, xSel2, xCursor2 }),
   )
 
   await ev(cdp, '__lrc.updateSettings({ snapEnabled: true })')
