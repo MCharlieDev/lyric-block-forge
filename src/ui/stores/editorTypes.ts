@@ -45,6 +45,14 @@ export interface SelectionState {
   anchorLineId: string | null
   /** 选中的日志记录 ID，用于批量撤销 / 恢复所选 */
   entryIds: string[]
+  /**
+   * 同一行内多选的字下标集合（升序、去重）。
+   *
+   * **空数组 = 非多选态**（单字游标仍可在 `wordCursor` 里保留）；
+   * 非空时必须是 `wordCursor.lineId` 这一行的下标，且包含 `wordCursor.wordIndex`。
+   * `lineIds` 为空时必为空 —— 多选字卡永远从属于一个已选中的活动行。
+   */
+  wordIndices: readonly number[]
 }
 
 /** 已撤销记录在"总"页签中的显示模式。 */

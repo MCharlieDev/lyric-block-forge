@@ -961,6 +961,232 @@ export default async function testBI(cdp, checks) {
     }),
   )
 
+  // ---------- BI.ac ~ BI.af：同一行内多选字卡与整组平移 ----------
+  // 把 l0 重切成 4 个字级（间隔 600ms），让点选与拖动都落在一屏内
+  const l0TextAC = (await ev(cdp, '__lrc.texts()'))[0]
+  const nAC = l0TextAC.length
+  const ac1 = Math.max(1, Math.floor(nAC / 4))
+  const ac2 = Math.max(ac1 + 1, Math.floor(nAC / 2))
+  const ac3 = Math.max(ac2 + 1, Math.floor((3 * nAC) / 4))
+  const segsAC = [
+    { start: 0, end: ac1, text: l0TextAC.slice(0, ac1) },
+    { start: ac1, end: ac2, text: l0TextAC.slice(ac1, ac2) },
+    { start: ac2, end: ac3, text: l0TextAC.slice(ac2, ac3) },
+    { start: ac3, end: nAC, text: l0TextAC.slice(ac3) },
+  ]
+  const fourTimes = [10000, 10600, 11200, 11800]
+  const resetFourChips = async () => {
+    await ev(
+      cdp,
+      `__lrc.store.getState().commitWordSegments(${J(l0)}, ${J(segsAC)}, { times: ${J(fourTimes)} })`,
+    )
+    await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+    await ev(cdp, `__lrc.store.getState().setWordCursor(${J(l0)}, 0)`)
+    await sleep(70)
+  }
+  /** 点一下字卡并带上修饰键（Ctrl=2 / Shift=8）。 */
+  const clickChip = async (rect, modifiers) => {
+    const cx = Math.round(rect.x)
+    const cy = Math.round(rect.y)
+    await mouse(cdp, 'mousePressed', cx, cy, { buttons: 1, modifiers })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', cx, cy, { buttons: 0, modifiers })
+    await sleep(50)
+  }
+  /** l0 内 selected / active 字卡的 DOM 数量。 */
+  const chipFlags = () =>
+    ev(
+      cdp,
+      `(function(){var b=__lrc.block(${J(l0)});if(!b)return null;return {selected:b.querySelectorAll('[data-word-chip][data-chip-selected]').length,active:b.querySelectorAll('[data-word-chip][data-chip-active]').length}})()`,
+    )
+
+  await resetFourChips()
+  const viewAC = await setView(cdp, 9700, 2600)
+  const ppmsAC = viewAC.info && viewAC.info.pixelsPerMs ? viewAC.info.pixelsPerMs : 0
+  // 先清空字级集合（行仍选中），再 Ctrl 连点两张卡
+  await ev(cdp, '__lrc.store.getState().setWordCursor(null)')
+  const acChip0 = await ev(cdp, `__lrc.chipRect(${J(l0)}, 0)`)
+  const acChip1 = await ev(cdp, `__lrc.chipRect(${J(l0)}, 1)`)
+  if (acChip0 !== null && acChip1 !== null && ppmsAC > 0) {
+    await clickChip(acChip0, 2)
+    await clickChip(acChip1, 2)
+  }
+  const acIndices = await ev(cdp, '__lrc.store.getState().selection.wordIndices.slice()')
+  const acCursor = await ev(cdp, '__lrc.wordCursor()')
+  const acFlags = await chipFlags()
+  const acWordsBefore = await replayWordTimes(l0)
+  const acLogBefore = await ev(cdp, '__lrc.logLen()')
+  await ev(cdp, '__lrc.store.getState().setPlayhead(12000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  const acWordsAfter = await replayWordTimes(l0)
+  const acLogAfter = await ev(cdp, '__lrc.logLen()')
+  assert(
+    checks,
+    'BI.ac Ctrl 点两字 → 两卡 selected / 游标卡 active；空格只打游标字',
+    Array.isArray(acIndices) &&
+      acIndices.length === 2 &&
+      acIndices[0] === 0 &&
+      acIndices[1] === 1 &&
+      acCursor !== null &&
+      acCursor.lineId === l0 &&
+      acCursor.wordIndex === 0 &&
+      acFlags !== null &&
+      acFlags.selected === 2 &&
+      acFlags.active === 1 &&
+      Array.isArray(acWordsBefore) &&
+      Array.isArray(acWordsAfter) &&
+      acWordsAfter[0] === 12000 &&
+      acWordsAfter[1] === acWordsBefore[1] &&
+      acLogAfter === acLogBefore + 1,
+    JSON.stringify({ acIndices, acCursor, acFlags, acWordsBefore, acWordsAfter, acLogBefore, acLogAfter, ppmsAC }),
+  )
+
+  // BI.ad：多选组 [0,1] 内拖其中一张 → 两字同 delta、间隔不变、日志 1 条 offset
+  await resetFourChips()
+  const adChip1 = await ev(cdp, `__lrc.chipRect(${J(l0)}, 1)`)
+  if (adChip1 !== null) await clickChip(adChip1, 2)
+  const adIndices = await ev(cdp, '__lrc.store.getState().selection.wordIndices.slice()')
+  const adWordsBefore = await replayWordTimes(l0)
+  const adTimesBefore = await ev(cdp, `__lrc.times(${J(l0)})`)
+  const adLogBefore = await ev(cdp, '__lrc.logLen()')
+  let deltaAD = 0
+  if (adChip1 !== null && ppmsAC > 0) {
+    const ax = Math.round(adChip1.x)
+    const ay = Math.round(adChip1.y)
+    const dxAD = Math.max(6, Math.round(100 * ppmsAC))
+    deltaAD = Math.round(dxAD / ppmsAC)
+    await mouse(cdp, 'mousePressed', ax, ay, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', ax + dxAD, ay, { buttons: 1, button: 'left' })
+    await sleep(35)
+    await mouse(cdp, 'mouseReleased', ax + dxAD, ay, { buttons: 0 })
+    await sleep(100)
+  }
+  const adWordsAfter = await replayWordTimes(l0)
+  const adTimesAfter = await ev(cdp, `__lrc.times(${J(l0)})`)
+  const adLast = await ev(cdp, '__lrc.last()')
+  assert(
+    checks,
+    'BI.ad 拖多选组内一张 → 两字同 delta、间隔不变、日志 1 条 offset',
+    Array.isArray(adIndices) &&
+      adIndices.length === 2 &&
+      adIndices[0] === 0 &&
+      adIndices[1] === 1 &&
+      Array.isArray(adWordsBefore) &&
+      Array.isArray(adWordsAfter) &&
+      adWordsAfter[0] === adWordsBefore[0] + deltaAD &&
+      adWordsAfter[1] === adWordsBefore[1] + deltaAD &&
+      adWordsAfter[1] - adWordsAfter[0] === adWordsBefore[1] - adWordsBefore[0] &&
+      adWordsAfter[2] === adWordsBefore[2] &&
+      adWordsAfter[3] === adWordsBefore[3] &&
+      Array.isArray(adTimesAfter) &&
+      adTimesAfter.length === 1 &&
+      adTimesAfter[0] === adTimesBefore[0] &&
+      adLast !== null &&
+      adLast.kind === 'word-timestamp' &&
+      adLast.delta.mode === 'offset' &&
+      Array.isArray(adLast.scope.lineIds) &&
+      adLast.scope.lineIds.length === 0 &&
+      Array.isArray(adLast.scope.wordRefs) &&
+      adLast.scope.wordRefs.length === 2,
+    JSON.stringify({ adIndices, adWordsBefore, adWordsAfter, adTimesBefore, adTimesAfter, deltaAD, last: adLast && { delta: adLast.delta, scope: adLast.scope } }),
+  )
+
+  // BI.ae：Shift 点第 4 字 → 从游标到目标闭区间全部选中
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+  await ev(cdp, `__lrc.store.getState().setWordCursor(${J(l0)}, 0)`)
+  const aeChip3 = await ev(cdp, `__lrc.chipRect(${J(l0)}, 3)`)
+  if (aeChip3 !== null) await clickChip(aeChip3, 8)
+  const aeIndices = await ev(cdp, '__lrc.store.getState().selection.wordIndices.slice()')
+  const aeCursor = await ev(cdp, '__lrc.wordCursor()')
+  const aeFlags = await chipFlags()
+  assert(
+    checks,
+    'BI.ae Shift 点第 4 字 → 首字到第 4 字闭区间全部 selected',
+    Array.isArray(aeIndices) &&
+      aeIndices.length === 4 &&
+      aeIndices[0] === 0 &&
+      aeIndices[1] === 1 &&
+      aeIndices[2] === 2 &&
+      aeIndices[3] === 3 &&
+      aeCursor !== null &&
+      aeCursor.lineId === l0 &&
+      aeCursor.wordIndex === 0 &&
+      aeFlags !== null &&
+      aeFlags.selected === 4 &&
+      aeFlags.active === 1,
+    JSON.stringify({ aeIndices, aeCursor, aeFlags }),
+  )
+
+  // BI.af：拖整组越过行级 → 行级拉到新 min、日志 1 条 absolute 含全部被拖字+行级；一次 Ctrl+Z 全退
+  const afWordsBefore = await replayWordTimes(l0)
+  const afTimesBefore = await ev(cdp, `__lrc.times(${J(l0)})`)
+  const afLogBefore = await ev(cdp, '__lrc.logLen()')
+  const afChip0 = await ev(cdp, `__lrc.chipRect(${J(l0)}, 0)`)
+  let deltaAF = 0
+  if (afChip0 !== null && ppmsAC > 0) {
+    const fx = Math.round(afChip0.x)
+    const fy = Math.round(afChip0.y)
+    const dxAF = Math.max(6, Math.round(300 * ppmsAC))
+    deltaAF = Math.round(-dxAF / ppmsAC)
+    await mouse(cdp, 'mousePressed', fx, fy, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', fx - dxAF, fy, { buttons: 1, button: 'left' })
+    await sleep(35)
+    await mouse(cdp, 'mouseReleased', fx - dxAF, fy, { buttons: 0 })
+    await sleep(100)
+  }
+  const afWordsAfter = await replayWordTimes(l0)
+  const afTimesAfter = await ev(cdp, `__lrc.times(${J(l0)})`)
+  const afLogAfter = await ev(cdp, '__lrc.logLen()')
+  const afLast = await ev(cdp, '__lrc.last()')
+  const afValues = afLast !== null && afLast.delta && Array.isArray(afLast.delta.values) ? afLast.delta.values : []
+  const afLineValue = afValues.find((value) => value.lineId === l0 && value.wordIndex === null) ?? null
+  const afAllWordsWritten = [0, 1, 2, 3].every((index) => {
+    const value = afValues.find((item) => item.lineId === l0 && item.wordIndex === index)
+    return value !== undefined && Array.isArray(afWordsAfter) && value.timeMs === afWordsAfter[index]
+  })
+  await keyPress(cdp, 'KeyZ', 'z', 90, 2)
+  await sleep(120)
+  const afWordsUndo = await replayWordTimes(l0)
+  const afTimesUndo = await ev(cdp, `__lrc.times(${J(l0)})`)
+  assert(
+    checks,
+    'BI.af 拖组越过行级 → 行级拉到新 min 且日志 1 条 absolute；一次 Ctrl+Z 全退',
+    Array.isArray(afWordsAfter) &&
+      Array.isArray(afWordsBefore) &&
+      deltaAF < 0 &&
+      afWordsAfter.every((time, index) => time === afWordsBefore[index] + deltaAF) &&
+      Array.isArray(afTimesAfter) &&
+      afTimesAfter.length === 1 &&
+      afTimesAfter[0] === afWordsAfter[0] &&
+      afTimesAfter[0] < afTimesBefore[0] &&
+      afLogAfter === afLogBefore + 1 &&
+      afLast !== null &&
+      afLast.kind === 'word-timestamp' &&
+      afLast.delta.mode === 'absolute' &&
+      afValues.length === 5 &&
+      afLineValue !== null &&
+      afLineValue.timeMs === afWordsAfter[0] &&
+      afAllWordsWritten &&
+      Array.isArray(afWordsUndo) &&
+      JSON.stringify(afWordsUndo) === JSON.stringify(afWordsBefore) &&
+      Array.isArray(afTimesUndo) &&
+      JSON.stringify(afTimesUndo) === JSON.stringify(afTimesBefore),
+    JSON.stringify({
+      deltaAF,
+      afWordsBefore,
+      afWordsAfter,
+      afTimesBefore,
+      afTimesAfter,
+      afLogBefore,
+      afLogAfter,
+      afValues,
+      afWordsUndo,
+      afTimesUndo,
+    }),
+  )
+
   // BI.x 阶段二：删掉首行，使首可见行无字位 → 无选中按 ↓ 游标为 null
   await ev(cdp, `__lrc.store.getState().removeLine(${J(visibleX[0])})`)
   await ev(cdp, '__lrc.store.getState().clearLineSelection()')

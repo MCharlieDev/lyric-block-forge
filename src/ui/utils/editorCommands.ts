@@ -447,7 +447,12 @@ export function nudgeSelection(deltaMs: number): void {
     cursor.lineId === store.selection.activeLineId &&
     getReplayedWordTime(store.replay, cursor.lineId, cursor.wordIndex) !== null
   ) {
-    store.nudgeWordsByOffset(cursor.lineId, [cursor.wordIndex], deltaMs)
+    // 多选字卡：集合整体平移；非多选态回退到游标单字（与既有行为逐字段一致）
+    const wordIndices =
+      store.selection.wordIndices.length > 0
+        ? [...store.selection.wordIndices]
+        : [cursor.wordIndex]
+    store.nudgeWordsByOffset(cursor.lineId, wordIndices, deltaMs)
     return
   }
 

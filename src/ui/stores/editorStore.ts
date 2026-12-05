@@ -92,16 +92,23 @@ export function reconcileLineFields(
   selection: SelectionState,
   existingIds: Set<string>,
 ): SelectionState {
+  const lineIds = selection.lineIds.filter((id) => existingIds.has(id))
+  const activeLineId =
+    selection.activeLineId !== null && existingIds.has(selection.activeLineId)
+      ? selection.activeLineId
+      : null
+  const anchorLineId =
+    selection.anchorLineId !== null && existingIds.has(selection.anchorLineId)
+      ? selection.anchorLineId
+      : null
+  // 多选字卡从属于活动行：行被清空 / 活动行被换掉时，旧的下标集合不再有归属
+  const keepWordIndices =
+    lineIds.length > 0 && activeLineId !== null && activeLineId === selection.activeLineId
   return {
-    lineIds: selection.lineIds.filter((id) => existingIds.has(id)),
-    activeLineId:
-      selection.activeLineId !== null && existingIds.has(selection.activeLineId)
-        ? selection.activeLineId
-        : null,
-    anchorLineId:
-      selection.anchorLineId !== null && existingIds.has(selection.anchorLineId)
-        ? selection.anchorLineId
-        : null,
+    lineIds,
+    activeLineId,
+    anchorLineId,
+    wordIndices: keepWordIndices ? selection.wordIndices : [],
     entryIds: selection.entryIds,
   }
 }
@@ -255,16 +262,24 @@ const demo = createDemoSession()
  * @param activeLineId 活动行 ID（`null` = 无活动行）
  * @param anchorLineId 锚点行 ID（`null` = 无锚点）
  * @param wordIndex 期望落到的字下标（越界夹到末字；缺省 / 非法为 0）
+ * @param wordIndices 多选字下标集合（缺省 = `[wordIndex]`；会自动过滤、去重、升序）
  * @returns 可直接 `set(...)` 的部分状态（selection + wordCursor）
  */
-function commitLineSelection(
+export function commitLineSelection(
   state: EditorState,
   lineIds: string[],
   activeLineId: string | null,
   anchorLineId: string | null,
   wordIndex?: number,
+  wordIndices?: readonly number[],
 ): Pick<EditorState, 'selection' | 'wordCursor'> {
-  const selection: SelectionState = { ...state.selection, lineIds, activeLineId, anchorLineId }
+  const selection: SelectionState = {
+    ...state.selection,
+    lineIds,
+    activeLineId,
+    anchorLineId,
+    wordIndices: [],
+  }
   if (activeLineId === null) return { selection, wordCursor: null }
   // 字级边界取可见行：行模型里没有「应用内切分」的结果（切分只写回放覆盖表），
   // 用 document 行会让切分出来的字级被当成 0 个字，游标永远落不下来。
@@ -282,7 +297,67 @@ function commitLineSelection(
     wordIndex !== undefined && Number.isInteger(wordIndex) && wordIndex >= 0
       ? Math.min(wordIndex, wordCount - 1)
       : 0
-  return { selection, wordCursor: { lineId: activeLineId, wordIndex: index } }
+  // 缺省口径：指定了单字 → `[wordIndex]`；未指定 → 空集合（非多选态）
+  let normalized =
+    wordIndices === undefined
+      ? wordIndex === undefined
+        ? []
+        : [index]
+      : normalizeWordIndices(wordIndices, wordCount)
+  // 显式传入集合时，游标必须落在集合内（不变量「非空 ⇒ 含 cursor」）
+  if (wordIndices !== undefined && !normalized.includes(index)) {
+    normalized = [...normalized, index].sort((a, b) => a - b)
+  }
+  return {
+    selection: { ...selection, wordIndices: normalized },
+    wordCursor: { lineId: activeLineId, wordIndex: index },
+  }
+}
+
+/**
+ * 归一化多选字下标：过滤非整数 / 越界 → 去重 → 升序。
+ *
+ * @param indices 原始下标集合
+ * @param wordCount 活动行当前的字级数量（越界上界）
+ * @returns 可直接写进 selection 的合法集合
+ */
+function normalizeWordIndices(indices: readonly number[], wordCount: number): number[] {
+  const unique = new Set<number>()
+  for (const value of indices) {
+    if (Number.isInteger(value) && value >= 0 && value < wordCount) unique.add(value)
+  }
+  return [...unique].sort((a, b) => a - b)
+}
+
+/**
+ * 同一行内多选字卡的**模块级写入口**（不是 store action，不进 `EditorState`）。
+ *
+ * 交互层与测试共用：把集合交给唯一的派生入口 {@link commitLineSelection}，
+ * 游标落在集合首字，保证「集合非空 ⇒ 含 cursor」。集合为空时清空字级游标。
+ *
+ * @param lineId 目标行 ID
+ * @param wordIndices 目标字下标集合（内部会过滤越界 / 重复）
+ */
+export function setWordSelection(lineId: string, wordIndices: readonly number[]): void {
+  const state = useEditorStore.getState()
+  const line = visibleLineOf(state.document, state.replay, lineId)
+  if (line === undefined) return
+  const normalized = normalizeWordIndices(wordIndices, line.wordTimestamps.length)
+  if (normalized.length === 0) {
+    state.setWordCursor(null)
+    return
+  }
+  const lineSelected = state.selection.lineIds.includes(lineId)
+  useEditorStore.setState(
+    commitLineSelection(
+      state,
+      lineSelected ? state.selection.lineIds : [lineId],
+      lineId,
+      lineSelected ? state.selection.anchorLineId : lineId,
+      normalized[0],
+      normalized,
+    ),
+  )
 }
 
 /**
@@ -307,7 +382,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   issues: [],
   audioAsset: null,
   playback: { isPlaying: false, playheadMs: 0, rate: 1, volume: 1 },
-  selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [] },
+  selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [], wordIndices: [] },
   wordCursor: null,
   logView: { tab: 'all', filter: {}, archivedDisplay: 'thin', expandedEntryIds: [], focusEntryId: null },
   notice: null,
@@ -341,6 +416,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         // 导入默认选中第一可见行，锚点与激活行同值
         anchorLineId: firstVisibleId,
         entryIds: [],
+        wordIndices: [],
       },
       // 换文档 = 换文本流，旧游标的行 / 下标一律失效
       wordCursor: null,
@@ -382,7 +458,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       log,
       replay: computeReplay(document, log),
       audioAsset,
-      selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [] },
+      selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [], wordIndices: [] },
       wordCursor: null,
       playback: { ...get().playback, isPlaying: false, playheadMs: 0 },
     })
@@ -902,7 +978,13 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     // 落点固定为「直接无选中」：删的是整个选区，删完选区必为空，
     // 故三字段一次性全清，与点背景清空（clearLineSelection）的"无选中"定义逐字段一致。
     // 多选删除**不模仿** removeLine 的"挑最近剩余"收口 —— 那是单删（五按钮）才需要的语义。
-    const nextSelection = { ...selection, lineIds: [], activeLineId: null, anchorLineId: null }
+    const nextSelection = {
+      ...selection,
+      lineIds: [],
+      activeLineId: null,
+      anchorLineId: null,
+      wordIndices: [],
+    }
 
     set({ log: next, replay: nextReplay, selection: nextSelection })
   },
@@ -1049,6 +1131,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         lineIds: [],
         activeLineId: lineId,
         anchorLineId: lineId,
+        // Esc / Tab 退出字卡多选，但保留单字游标（既有语义）
+        wordIndices: [],
       },
     }),
 
@@ -1059,6 +1143,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         // 只挪光标：lineIds / entryIds 原样保留；锚点跟到新行（对齐 Ctrl+点击口径）
         activeLineId: lineId,
         anchorLineId: lineId,
+        // 活动行换了，旧行的字卡多选集合不再有归属
+        wordIndices: [],
       },
     }),
 
@@ -1077,6 +1163,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
           : [...selection.lineIds, activeLineId],
         activeLineId,
         anchorLineId: activeLineId,
+        // 行级加 / 减选重设归属，字卡多选一并退出
+        wordIndices: [],
       },
     })
   },
@@ -1164,12 +1252,15 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       get().selectWordAt(lineId, wordIndex)
       return
     }
+    // lineId 为 null = 清空游标；wordIndex 必须是非负整数，否则退化为首字
+    const index = Number.isInteger(wordIndex) && wordIndex >= 0 ? wordIndex : 0
     set({
-      // lineId 为 null = 清空游标；wordIndex 必须是非负整数，否则退化为首字
-      wordCursor:
-        lineId === null
-          ? null
-          : { lineId, wordIndex: Number.isInteger(wordIndex) && wordIndex >= 0 ? wordIndex : 0 },
+      // 游标与多选集合同源：单字游标 ⇒ 集合恰为 [index]
+      selection: {
+        ...get().selection,
+        wordIndices: lineId === null ? [] : [index],
+      },
+      wordCursor: lineId === null ? null : { lineId, wordIndex: index },
     })
   },
 

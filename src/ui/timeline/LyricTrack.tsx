@@ -37,6 +37,7 @@ import {
   lineIsMovable,
   selectVisibleLines,
   selectWordCursor,
+  setWordSelection,
   useEditorStore,
 } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -51,6 +52,9 @@ import type { DragMode, DragSession, LaidOutRow, PendingMajorChange, RowModel } 
 
 /** 拖块贴边自动滚的启动延迟：避免快速拖到边缘就松手时误触发平移。 */
 const EDGE_PAN_DWELL_MS = 100
+
+/** 空字下标集合的稳定引用：非活动行不参与多选，避免每次渲染新建数组。 */
+const EMPTY_WORD_INDICES: readonly number[] = []
 
 /**
  * 歌词块轨道（架构文档 §6.1 第三层）。
@@ -86,6 +90,8 @@ export function LyricTrack() {
   const clearLineSelection = useEditorStore((state) => state.clearLineSelection)
   /** 字级游标：只读派生（游标属于当前活动行），视觉高亮与空格打轴共用同一份状态 */
   const wordCursor = useEditorStore(selectWordCursor)
+  /** 同一行内多选的字下标集合（仅活动行有效；空数组 = 非多选态） */
+  const selectedWordIndices = useEditorStore((state) => state.selection.wordIndices)
   const setWordCursor = useEditorStore((state) => state.setWordCursor)
   const selectWordAt = useEditorStore((state) => state.selectWordAt)
   const stampLine = useEditorStore((state) => state.stampLine)
@@ -109,6 +115,15 @@ export function LyricTrack() {
    * 因此"点没点块"必须在按下瞬间（捕获之前）记下来，供 {@link handleTrackClick} 判定。
    */
   const pressedOnBlockRef = useRef(false)
+
+  /**
+   * 带修饰键按下时命中的字卡（行 ID + 覆盖的字下标）。
+   *
+   * 指针捕获会把 pointerup 的 target 重定向到平面容器，字卡命中只能在按下瞬间记下来；
+   * 松手时据此先判「字卡 + 修饰键」的 toggle / 范围选，再退到行级分支。
+   * 无修饰键时为 `null`（普通点字卡走既有的字级 / 行级语义）。
+   */
+  const pressedChipRef = useRef<{ lineId: string; indices: number[] } | null>(null)
 
   /**
    * 读取播放头当前时间。
@@ -506,6 +521,7 @@ export function LyricTrack() {
     stopEdgePanLoop()
     dragPanPxRef.current = 0
     lastPointerXRef.current = event.clientX
+    pressedChipRef.current = null
     const blockEl = (event.target as HTMLElement).closest<HTMLElement>('[data-lyric-block]')
     // 先在"捕获之前"记下命中：供 click 时的背景清空判定（见 pressedOnBlockRef）
     pressedOnBlockRef.current = blockEl !== null
@@ -515,9 +531,16 @@ export function LyricTrack() {
     if (pressedLineId === undefined) return
     const pressedLayout = laidOutRef.current.find((item) => item.row.line.id === pressedLineId)
     const isDegraded = pressedLayout?.isDegraded === true
+    const modifiers: SelectModifiers = {
+      ctrl: event.ctrlKey,
+      meta: event.metaKey,
+      shift: event.shiftKey,
+    }
+    const hasModifier = modifiers.ctrl || modifiers.meta || modifiers.shift
     // 字级游标联动（与缩放 / 卡片形态无关）：按到放大态字卡 → 游标落在该字。
     // 按行体（缩小态字卡条 / 块内空白）不在这里动游标：否则整行拖动会把游标一并清掉。
     // 行体点击的落点（首字）与无切分行体的清空，统一推迟到 pointerup 的非拖动分支。
+    // 有修饰键时不写游标：否则按下就把多选集合打回单字，Ctrl / Shift 的基准被偷掉。
     const chipEl = (event.target as HTMLElement).closest<HTMLElement>('[data-word-chip]')
     const chipIndices =
       chipEl === null
@@ -526,19 +549,26 @@ export function LyricTrack() {
             .split(',')
             .map((value) => Number.parseInt(value, 10))
             .filter((value) => Number.isInteger(value))
-    if (pressedLayout?.mode === 'word' && !isDegraded && chipIndices.length > 0) {
-      // 按下只做「本行已经是活动行」的即时反馈；跨行落点延后到松手，
-      // 否则 pointerdown 就改选区，Ctrl/Shift 点击的基准会被偷掉。
-      if (activeLineId === pressedLineId) setWordCursor(pressedLineId, chipIndices[0])
+    // 多选组命中必须在写游标**之前**判定：`setWordCursor` 会把集合打回单字
+    const selectionBeforePress = useEditorStore.getState().selection
+    const pressedGroupIndices =
+      selectionBeforePress.wordIndices.length > 1 &&
+      selectionBeforePress.activeLineId === pressedLineId &&
+      chipIndices.some((index) => selectionBeforePress.wordIndices.includes(index))
+        ? [...selectionBeforePress.wordIndices]
+        : null
+    if (chipEl !== null && pressedLayout?.mode === 'word' && !isDegraded && chipIndices.length > 0) {
+      if (hasModifier) {
+        // 命中信息只在按下瞬间可信（捕获后 target 变平面容器），留给 pointerup 分派
+        pressedChipRef.current = { lineId: pressedLineId, indices: chipIndices }
+      } else if (pressedGroupIndices === null && activeLineId === pressedLineId) {
+        // 按下只做「本行已经是活动行」的即时反馈；跨行落点延后到松手。
+        // 按在多选组内时不写游标：否则集合被收成单字、整组拖动失效。
+        setWordCursor(pressedLineId, chipIndices[0])
+      }
     }
     // 拦住默认行为，避免拖动时选中文字
     event.preventDefault()
-
-    const modifiers: SelectModifiers = {
-      ctrl: event.ctrlKey,
-      meta: event.metaKey,
-      shift: event.shiftKey,
-    }
 
     // 行首拖动（推土机）：命中块左缘 4px 热区，且该行只有一个行级时间戳。
     // 只改行首时间、不动字级；拖动中零 store 写入，松手才落一条 absolute 日志。
@@ -575,11 +605,33 @@ export function LyricTrack() {
 
     // 放大态按到字卡：进入字级拖动（不参与行级选中与整行平移）。
     // 无时间戳的字卡（`data-chip-time-ms` 为空）只当普通点击，落到下面的行级分支。
-    if (chipEl !== null && pressedLayout?.mode === 'word' && !isDegraded) {
+    // 有修饰键时一律走点击分支（Ctrl toggle / Shift 范围选），不建拖动会话。
+    if (chipEl !== null && pressedLayout?.mode === 'word' && !isDegraded && !hasModifier) {
       const chipTimeMs = chipEl.dataset.chipTimeMs ?? ''
       if (chipTimeMs !== '') {
         if (chipIndices.length > 0) {
-          const wordIndices = chipIndices
+          // 按到多选集合内的卡 → 拖整组；否则只拖这张卡（覆盖的字下标）
+          const wordIndices = pressedGroupIndices ?? chipIndices
+          // 组内各卡当前时间的最小值：零点边界按整组最左者算
+          let wordMinStartMs = Number.POSITIVE_INFINITY
+          for (const index of wordIndices) {
+            const wordMs = pressedLayout.row.wordTimes[index]
+            if (wordMs !== null && wordMs !== undefined) {
+              wordMinStartMs = Math.min(wordMinStartMs, wordMs)
+            }
+          }
+          // 复用块拖动的 nodes 通道（key 前缀 word: 与行 ID 命名空间隔离）：
+          // 组内每张卡都跟手，clearSessionStyles 也能统一清干净
+          const wordNodes = new Map<string, HTMLElement>()
+          for (const el of blockEl.querySelectorAll<HTMLElement>('[data-word-chip]')) {
+            const covered = (el.dataset.chipIndices ?? '')
+              .split(',')
+              .map((value) => Number.parseInt(value, 10))
+              .filter((value) => Number.isInteger(value))
+            for (const index of covered) {
+              if (wordIndices.includes(index)) wordNodes.set(`word:${index}`, el)
+            }
+          }
           dragRef.current = {
             pointerId: event.pointerId,
             pressedLineId,
@@ -588,11 +640,11 @@ export function LyricTrack() {
             dragging: false,
             modifiers,
             pressedStartMs: 0,
-            minStartMs: pressedLayout.row.wordTimes[chipIndices[0]] ?? Number.POSITIVE_INFINITY,
+            minStartMs: wordMinStartMs,
             pressedIsUntimed: false,
             moveLineIds: [pressedLineId],
             excludeTimesMs: [],
-            nodes: new Map(),
+            nodes: wordNodes,
             blockedEl: null,
             followSuspended: false,
             wordLineId: pressedLineId,
@@ -733,21 +785,28 @@ export function LyricTrack() {
       )
       return
     }
-    // 字级拖动：只挪被按的那张字卡，不吸附、不参与行级位移
+    // 字级拖动：组内每张卡一起跟手；不吸附、不参与行级位移
     if (session.mode === 'word') {
       if (!session.dragging) {
         if (Math.abs(rawPx) <= DRAG_THRESHOLD_PX) return
         session.dragging = true
-        // 字卡拖动只预览被按的这张卡（非组首卡没有时间 span，收集为空即无预览）
-        const timeSpan = session.wordChipEl?.querySelector<HTMLElement>('[data-preview-time]')
-        beginTimePreviewFor(timeSpan === null || timeSpan === undefined ? [] : [timeSpan])
-        if (session.wordChipEl !== undefined) {
-          session.wordChipEl.style.zIndex = '10'
-          session.wordChipEl.style.cursor = 'grabbing'
+        // 预览 = 组内各卡的时间文本（非组首卡没有时间 span，收集为空即无预览）
+        const spans: HTMLElement[] = []
+        const seen = new Set<HTMLElement>()
+        for (const el of session.nodes.values()) {
+          if (seen.has(el)) continue
+          seen.add(el)
+          const span = el.querySelector<HTMLElement>('[data-preview-time]')
+          if (span !== null) spans.push(span)
+        }
+        beginTimePreviewFor(spans)
+        for (const el of session.nodes.values()) {
+          el.style.zIndex = '10'
+          el.style.cursor = 'grabbing'
         }
       }
-      if (session.wordChipEl !== undefined) {
-        session.wordChipEl.style.transform = `translate3d(${rawPx}px, 0, 0)`
+      for (const el of session.nodes.values()) {
+        el.style.transform = `translate3d(${rawPx}px, 0, 0)`
       }
       updateTimePreview(Math.max(Math.round(rawPx / snapshot.pixelsPerMs), -session.minStartMs))
       return
@@ -834,6 +893,51 @@ export function LyricTrack() {
     else clearLineSelection()
   }
 
+  /**
+   * 修饰键点击字卡：Ctrl/Cmd 在同一行内 toggle，Shift 从游标到目标闭区间。
+   *
+   * 跨行（或 Shift 时游标不在本行）视为普通单选：选区收敛到该行该字。
+   * 集合被减空时只清字级游标、保留行选区（Esc 口径的同一不变量）。
+   */
+  const applyChipModifierClick = (
+    lineId: string,
+    chipIndices: number[],
+    modifiers: SelectModifiers,
+  ): void => {
+    const state = useEditorStore.getState()
+    if (modifiers.shift) {
+      const cursor = state.wordCursor
+      if (cursor === null || cursor.lineId !== lineId) {
+        selectLine(lineId)
+        setWordCursor(lineId, chipIndices[0])
+        return
+      }
+      const target = chipIndices[0]
+      const from = Math.min(cursor.wordIndex, target)
+      const to = Math.max(cursor.wordIndex, target)
+      const range: number[] = []
+      for (let index = from; index <= to; index += 1) range.push(index)
+      setWordSelection(lineId, range)
+      return
+    }
+    // Ctrl / Cmd：跨行视为普通单选，同行才做集合 toggle
+    if (state.selection.activeLineId !== lineId) {
+      selectLine(lineId)
+      setWordCursor(lineId, chipIndices[0])
+      return
+    }
+    const current = state.selection.wordIndices
+    const allSelected = chipIndices.every((index) => current.includes(index))
+    const next = allSelected
+      ? current.filter((index) => !chipIndices.includes(index))
+      : [...new Set([...current, ...chipIndices])].sort((a, b) => a - b)
+    if (next.length === 0) {
+      setWordCursor(null)
+      return
+    }
+    setWordSelection(lineId, next)
+  }
+
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const session = dragRef.current
     if (session === null || session.pointerId !== event.pointerId) return
@@ -878,9 +982,14 @@ export function LyricTrack() {
       if (submitted && wordLineId !== undefined && wordIndices !== undefined) {
         nudgeWordsByOffset(wordLineId, wordIndices, deltaMs)
       }
-      // 活动行跟随被拖行（夹到 0 / 未越阈值也跟）：字卡落点统一走选区单源
+      // 活动行跟随被拖行（夹到 0 / 未越阈值也跟）：字卡落点统一走选区单源。
+      // 拖的是整组时保留多选集合，单卡才收敛成单字游标。
       if (session.wordLineId !== undefined && session.wordIndices !== undefined) {
-        selectWordAt(session.wordLineId, session.wordIndices[0])
+        if (session.wordIndices.length > 1) {
+          setWordSelection(session.wordLineId, session.wordIndices)
+        } else {
+          selectWordAt(session.wordLineId, session.wordIndices[0])
+        }
       }
       return
     }
@@ -917,6 +1026,13 @@ export function LyricTrack() {
     // 未越阈值 = 一次点击：按点选语义派发（无修饰键时即普通单选，保零.3）
     if (!session.dragging) {
       clearSessionStyles(session)
+      // 先判「字卡 + 修饰键」：命中信息在按下瞬间记录，Ctrl toggle / Shift 范围选
+      const chipHit = pressedChipRef.current
+      pressedChipRef.current = null
+      if (chipHit !== null) {
+        applyChipModifierClick(chipHit.lineId, chipHit.indices, session.modifiers)
+        return
+      }
       handleSelectBlock(session.pressedLineId, session.modifiers)
       // 点行体（非字卡）且未按修饰键：已切分的行把游标钉回首字。
       // selectLine → commitLineSelection 只在「行内已有回放字级时间」时派生游标；
@@ -1161,6 +1277,11 @@ export function LyricTrack() {
               wordCursor !== null && wordCursor.lineId === item.row.line.id
                 ? wordCursor.wordIndex
                 : null
+            }
+            selectedWordIndices={
+              wordCursor !== null && wordCursor.lineId === item.row.line.id
+                ? selectedWordIndices
+                : EMPTY_WORD_INDICES
             }
           />
         ))}

@@ -54,6 +54,11 @@ interface LyricBlockProps {
    * `null` 表示本行不是游标所在行，不渲染蓝光。
    */
   cursorWordIndex: number | null
+  /**
+   * 同一行内多选的字下标集合（升序、去重）；空数组 = 非多选态。
+   * chip 覆盖的任一下标命中即整卡标记为选中，游标所在卡额外标记为 active。
+   */
+  selectedWordIndices: readonly number[]
 }
 
 /** 块相对行顶部的内缩，避免块与行的底纹贴边。 */
@@ -98,6 +103,7 @@ export function LyricBlock({
   wordChips,
   isDegraded,
   cursorWordIndex,
+  selectedWordIndices,
 }: LyricBlockProps) {
   const hasWords = line.wordTimestamps.length > 0
   const extraCount = times.length > 1 ? times.length - 1 : 0
@@ -219,6 +225,10 @@ export function LyricBlock({
               const head = isGroupHead(index)
               // 游标高亮：chip 可能横向合并多个字，只要包含游标字就整卡点亮
               const isCursor = cursorWordIndex !== null && chip.indices.includes(cursorWordIndex)
+              // 多选高亮：chip 覆盖的任一字在集合内即整卡标记（游标卡仍以 active 样式优先）
+              const isSelected =
+                selectedWordIndices.length > 0 &&
+                chip.indices.some((index) => selectedWordIndices.includes(index))
               // 组内非首卡：内容从前一张右缘之后开始；组尾补回右侧内边距（与单卡对称）
               const groupPadding =
                 grouped && !head
@@ -237,13 +247,17 @@ export function LyricBlock({
                   data-chip-indices={chip.indices.join(',')}
                   data-chip-time-ms={chip.timeMs ?? ''}
                   data-word-cursor={isCursor ? '' : undefined}
+                  data-chip-selected={isSelected ? '1' : undefined}
+                  data-chip-active={isCursor ? '1' : undefined}
                   className={`absolute top-1 bottom-0 flex flex-col items-start justify-center gap-0.5 ${
                     // 组首的时间戳要向右溢出阶梯之上，卡片不能裁剪；其余卡保持裁剪
                     grouped && head ? 'overflow-visible' : 'overflow-hidden'
                   } rounded-sm px-1 transition-colors ${
                     isCursor
                       ? 'bg-blue-500/20 ring-2 ring-blue-500'
-                      : 'bg-white/5 ring-1 ring-inset ring-white/10 hover:bg-white/10'
+                      : isSelected
+                        ? 'bg-blue-500/10 ring-1 ring-inset ring-blue-400/60'
+                        : 'bg-white/5 ring-1 ring-inset ring-white/10 hover:bg-white/10'
                   }`}
                   style={{
                     left: `${box?.leftPx ?? 0}px`,
