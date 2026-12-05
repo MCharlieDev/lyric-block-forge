@@ -99,6 +99,7 @@ import testBT from './tests/BT.mjs'
 import testBU from './tests/BU.mjs'
 import testBV from './tests/BV.mjs'
 import testBW from './tests/BW.mjs'
+import testCA from './tests/CA.mjs'
 import testBX from './tests/BX.mjs'
 import testBY from './tests/BY.mjs'
 import testBZ from './tests/BZ.mjs'
@@ -177,6 +178,17 @@ const BOOTSTRAP = `
         var constMod2 = await import(constUrl);
         if (typeof constMod2.LABEL_MIN_GAP_PX === 'number') _labelMinGapPx = constMod2.LABEL_MIN_GAP_PX;
         if (typeof constMod2.DEFAULT_BLOCK_MS === 'number') _defaultBlockMs = constMod2.DEFAULT_BLOCK_MS;
+      } catch (e) { /* 用默认值兜底 */ }
+    }
+    // 字级虚拟时间间隔：从切分歌词的常量取，避免在 harness 里硬编码 200
+    var _wordCutGapMs = 200;
+    var wordTimesUrl = await find('/lyrics/wordTimes.ts');
+    if (wordTimesUrl) {
+      try {
+        var wordTimesMod = await import(wordTimesUrl);
+        if (typeof wordTimesMod.WORD_CUT_DEFAULT_GAP_MS === 'number') {
+          _wordCutGapMs = wordTimesMod.WORD_CUT_DEFAULT_GAP_MS;
+        }
       } catch (e) { /* 用默认值兜底 */ }
     }
     var timeMapUrl = await find('/timeline/timeMap.ts');
@@ -495,6 +507,27 @@ const BOOTSTRAP = `
         }
         return null;
       },
+      // CA：按 DOM 顺序读取块内全部字卡（虚拟标记 / 排布时间 / 左缘），断言虚拟时间只进渲染
+      chipVirtualTimes: function (lineId) {
+        var b = api.block(lineId);
+        if (!b) return null;
+        var chips = b.querySelectorAll('[data-word-chip]');
+        var out = [];
+        for (var i = 0; i < chips.length; i++) {
+          var el = chips[i];
+          var raw = el.getAttribute('data-chip-indices') || '';
+          var vt = el.getAttribute('data-chip-virtual-time');
+          var r = el.getBoundingClientRect();
+          out.push({
+            indices: raw === '' ? [] : raw.split(',').map(Number),
+            virtual: el.getAttribute('data-chip-virtual') === 'true',
+            virtualTime: vt === null ? null : Number(vt),
+            timeMs: el.getAttribute('data-chip-time-ms'),
+            left: r.left,
+          });
+        }
+        return out;
+      },
       // 字级清空场景：store 无「单字清空」入口（setWordTimestamps 过滤非有限值），
       // 只能按回放层语义注入 absolute（timeMs=null → 删键），并自行重建 replay。
       absWord: function (lineId, wordIndex, timeMs) {
@@ -665,6 +698,8 @@ const BOOTSTRAP = `
       },
       // 未打轴块的占位间隔（应用常量 DEFAULT_BLOCK_MS）
       defaultBlockMs: function () { return _defaultBlockMs; },
+      // 字级虚拟时间的间隔（应用常量 WORD_CUT_DEFAULT_GAP_MS）
+      wordCutGapMs: function () { return _wordCutGapMs; },
       setFollowPaused: function (b) { if (!_ensureAll()) return false; _kernel.setFollowPaused(!!b); return true; },
       snapView: function () { if (!_ensureAll()) return false; _kernel.snapViewToPlayhead(_adapters.audio.getCurrentTimeMs()); return true; },
       cancelFollowAnim: function () { if (!_ensureAll()) return false; _kernel.cancelFollowAnimation(); return true; },
@@ -1138,6 +1173,7 @@ const TESTS = [
   ['BZ', '歌词列表标题行整体偏移：输入框 + 移动按钮接到 moveLinesByOffset', testBZ],
   ['SA', '会话持久化：自动保存 / 刷新恢复 / 音频与设置', testSA],
   ['SB', '工程文件导出/导入', testSB],
+  ['CA', '字级虚拟时间：首字落行级 / 后续 +200 / 不越下一块 / 不落盘不写日志', testCA],
 ]
 
 async function main() {

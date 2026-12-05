@@ -59,6 +59,11 @@ interface LyricBlockProps {
    * chip 覆盖的任一下标命中即整卡标记为选中，游标所在卡额外标记为 active。
    */
   selectedWordIndices: readonly number[]
+  /**
+   * 使用虚拟坐标的字下标集合（文本顺序）；空数组 = 全部为真实时间。
+   * 虚拟卡只用于排布：不参与拖动 / 落时间 / 预览，时间文案显示 `--`。
+   */
+  virtualWordIndices?: readonly number[]
 }
 
 /** 块相对行顶部的内缩，避免块与行的底纹贴边。 */
@@ -104,6 +109,7 @@ export function LyricBlock({
   isDegraded,
   cursorWordIndex,
   selectedWordIndices,
+  virtualWordIndices = [],
 }: LyricBlockProps) {
   const hasWords = line.wordTimestamps.length > 0
   const extraCount = times.length > 1 ? times.length - 1 : 0
@@ -229,6 +235,9 @@ export function LyricBlock({
               const isSelected =
                 selectedWordIndices.length > 0 &&
                 chip.indices.some((index) => selectedWordIndices.includes(index))
+              // 虚拟卡：只有排布坐标、没有真实时间。`data-chip-time-ms` 留空即可挡住字级拖动；
+              // `data-chip-virtual-time` 只是渲染读数（供 harness 断言），任何写回路径都不许读它。
+              const isVirtual = virtualWordIndices.includes(chip.indices[0])
               // 组内非首卡：内容从前一张右缘之后开始；组尾补回右侧内边距（与单卡对称）
               const groupPadding =
                 grouped && !head
@@ -245,7 +254,9 @@ export function LyricBlock({
                   key={`${line.id}-c${index}`}
                   data-word-chip=""
                   data-chip-indices={chip.indices.join(',')}
-                  data-chip-time-ms={chip.timeMs ?? ''}
+                  data-chip-virtual={isVirtual ? 'true' : 'false'}
+                  data-chip-virtual-time={isVirtual && chip.timeMs !== null ? chip.timeMs : undefined}
+                  data-chip-time-ms={isVirtual ? '' : (chip.timeMs ?? '')}
                   data-word-cursor={isCursor ? '' : undefined}
                   data-chip-selected={isSelected ? '1' : undefined}
                   data-chip-active={isCursor ? '1' : undefined}
@@ -270,11 +281,11 @@ export function LyricBlock({
                     // 未打轴（timeMs 为 null）显示 `--`，没有可偏移的基准值，不参与预览。
                     <span
                       className={timeTextClass}
-                      data-preview-time={chip.timeMs === null ? undefined : ''}
-                      data-base-ms={chip.timeMs ?? undefined}
-                      data-preview-format={chip.timeMs === null ? undefined : 'mini'}
+                      data-preview-time={isVirtual || chip.timeMs === null ? undefined : ''}
+                      data-base-ms={isVirtual ? undefined : (chip.timeMs ?? undefined)}
+                      data-preview-format={isVirtual || chip.timeMs === null ? undefined : 'mini'}
                     >
-                      {formatMiniTime(chip.timeMs)}
+                      {formatMiniTime(isVirtual ? null : chip.timeMs)}
                     </span>
                   ) : (
                     // 组内非首卡不显示时间：用等高占位保住字行垂直位置与首卡一致

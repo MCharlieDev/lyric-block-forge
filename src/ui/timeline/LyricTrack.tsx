@@ -22,6 +22,7 @@ import { LyricBlock, type SelectModifiers } from './LyricBlock'
 import { edgePanSpeed } from './edgePan'
 import { layoutWordChips, stackWordChipWidths, type WordChipBox } from './blockLayout'
 import { deriveDisplayChips } from './displayChips'
+import { resolveVirtualLineStarts, resolveWordVirtualTimes } from './virtualTime'
 import { layoutRows, type RowLayoutItem } from './rowLayout'
 import { measureLineWidths } from './textMeasure'
 import { formatMiniTime, formatTimecode } from '../utils/format'
@@ -143,32 +144,37 @@ export function LyricTrack() {
         line,
         times: getReplayedLineTimes(replay, line.id),
         wordTimes,
-        chips: deriveDisplayChips(line.wordTimestamps, wordTimes),
       }
     })
 
+    // 行级起点（含未打轴行的虚拟起点）由纯函数统一解析，算法与搬迁前逐字一致
+    const starts = resolveVirtualLineStarts(base)
+    // 块宽仍只按「已打轴行的真实起点」找下一块，虚拟起点不参与该口径
     const sortedStarts = base
       .map((item) => (item.times.length > 0 ? item.times[0] : null))
       .filter((value): value is number => value !== null)
       .sort((a, b) => a - b)
 
-    // 未打轴的块排在最后一块已打轴块之后，按 DEFAULT_BLOCK_MS 依次右移占位；
-    // 没有任何已打轴块时基准退化为 0，并保持原有「首块从 0 起」的退化行为
-    const hasTimed = sortedStarts.length > 0
-    const untimedBaseMs = hasTimed ? sortedStarts[sortedStarts.length - 1] : 0
-    let untimedIndex = 0
-
-    return base.map((item) => {
-      if (item.times.length === 0) {
-        const startMs = untimedBaseMs + (untimedIndex + (hasTimed ? 1 : 0)) * DEFAULT_BLOCK_MS
-        untimedIndex += 1
-        return { ...item, startMs, spanMs: DEFAULT_BLOCK_MS, isUntimed: true }
-      }
-      const startMs = item.times[0]
+    return base.map((item, index) => {
+      const startMs = starts[index]
+      const isUntimed = item.times.length === 0
+      // 字级虚拟时间：真实时间优先，缺项按「行级起点 + i × 200」补齐。
+      // 只用于渲染排布 —— wordTimes 仍保持真实值（null 照旧），不写回 / 不进日志 / 导出 / 选择判定。
+      const virtualTimes = resolveWordVirtualTimes(startMs, item.wordTimes.length)
+      const resolvedWordTimes = item.wordTimes.map((time, wordIndex) => time ?? virtualTimes[wordIndex])
       // 多时间戳时，块的宽度天然就是两个时间戳之间的间隔
-      const endMs =
-        item.times.length >= 2 ? item.times[1] : (nextGreater(sortedStarts, startMs) ?? startMs + DEFAULT_BLOCK_MS)
-      return { ...item, startMs, spanMs: Math.max(1, endMs - startMs), isUntimed: false }
+      const endMs = isUntimed
+        ? startMs + DEFAULT_BLOCK_MS
+        : item.times.length >= 2
+          ? item.times[1]
+          : (nextGreater(sortedStarts, startMs) ?? startMs + DEFAULT_BLOCK_MS)
+      return {
+        ...item,
+        chips: deriveDisplayChips(item.line.wordTimestamps, resolvedWordTimes),
+        startMs,
+        spanMs: isUntimed ? DEFAULT_BLOCK_MS : Math.max(1, endMs - startMs),
+        isUntimed,
+      }
     })
   }, [lines, replay])
 
@@ -196,7 +202,12 @@ export function LyricTrack() {
         hasWords: row.line.wordTimestamps.length > 0,
         hasTranslation: Boolean(row.line.translation),
         wordTexts: wordMode ? row.chips.map((chip) => chip.text) : undefined,
-        wordTimeTexts: wordMode ? row.chips.map((chip) => formatMiniTime(chip.timeMs)) : undefined,
+        // 虚拟卡只给坐标、不冒充真实时间：测宽与显示同为 `--`，避免布局与文案错位
+        wordTimeTexts: wordMode
+          ? row.chips.map((chip) =>
+              row.wordTimes[chip.indices[0]] === null ? '--' : formatMiniTime(chip.timeMs),
+            )
+          : undefined,
       })
       // 同时间的连续多字：宽度改为阶梯（左缘仍由 layoutWordChips 按时间算，只换宽度输入）
       const wordChipWidthsPx =
@@ -549,6 +560,10 @@ export function LyricTrack() {
             .split(',')
             .map((value) => Number.parseInt(value, 10))
             .filter((value) => Number.isInteger(value))
+    // 虚拟字卡（`data-chip-virtual="true"`）只有排布坐标、没有真实时间：按下立即退还。
+    // `data-chip-time-ms` 留空只能挡住字级拖动，事件会继续落到块级分支把整行拖走；
+    // 这里在写游标之前返回，保证既不写 wordCursor，也不会升级成块拖动 / 落时间。
+    if (chipEl !== null && chipEl.dataset.chipVirtual === 'true') return
     // 多选组命中必须在写游标**之前**判定：`setWordCursor` 会把集合打回单字
     const selectionBeforePress = useEditorStore.getState().selection
     const pressedGroupIndices =
@@ -604,7 +619,7 @@ export function LyricTrack() {
     }
 
     // 放大态按到字卡：进入字级拖动（不参与行级选中与整行平移）。
-    // 无时间戳的字卡（`data-chip-time-ms` 为空）只当普通点击，落到下面的行级分支。
+    // 虚拟字卡已在上面提前退还；这里仍按 `data-chip-time-ms` 判空作防御性兜底。
     // 有修饰键时一律走点击分支（Ctrl toggle / Shift 范围选），不建拖动会话。
     if (chipEl !== null && pressedLayout?.mode === 'word' && !isDegraded && !hasModifier) {
       const chipTimeMs = chipEl.dataset.chipTimeMs ?? ''
@@ -1283,6 +1298,10 @@ export function LyricTrack() {
                 ? selectedWordIndices
                 : EMPTY_WORD_INDICES
             }
+            // 真实时间为 null 的字 = 用了虚拟坐标；块内只负责透传，不在这里算时间
+            virtualWordIndices={item.row.wordTimes.flatMap((time, index) =>
+              time === null ? [index] : [],
+            )}
           />
         ))}
       </div>

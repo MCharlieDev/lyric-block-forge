@@ -94,6 +94,7 @@ npm run harness -- BV BT BS     # 多组
 | BU | 移动端高度分割线：初始 58% / 拖拽跟手 / 双向 20% 夹紧 / 桌面不渲染 | 移动端高度分割线 data-column-splitter 拖动与夹紧 |
 | BV | 移动端日志抽屉：真实面板 / 单滚动容器 / 表头固定 / 触屏尺寸 / 筛选弹层与遮罩 / 30vh 不塌陷 | 移动端日志抽屉 data-log-variant="sheet" 真实面板 |
 | BW | 移动端触屏手势：波形单指平移 / 滑条拇指拖动 / 双指缩放 / 页面不缩放 / 桌面零变化 | 移动端触屏：横拖波形 / 拇指 / 双指缩放 / 惯性 |
+| CA | 字级虚拟时间：首字落行级 / 后续 +200 / 不越下一块 / 不落盘不写日志 | 虚拟字卡 data-chip-virtual、虚拟坐标只渲染不落盘、虚拟卡按下不拖动 |
 
 ## 三、反向索引（改这里 → 必跑这些组）
 
@@ -111,8 +112,9 @@ npm run harness -- BV BT BS     # 多组
 | `src/ui/components/ConfirmDialog.tsx`、`MajorChangeDialog.tsx` | Y、Z、AA、BG、BH | 确认 / 取消（Y / Z）、不再显示（AA）、toast 降级（BG）、Tab 循环（BH） |
 | `src/ui/components/WordCutDialog.tsx` | BF、BH | 保存前确认与草案缺口（BF）、双开切分 Tab 循环（BH） |
 | `src/ui/timeline/TimelineStrip.tsx` | 全量 | 拖动 / 选择 / 跟随 / 吸附 / 触屏手势的宿主，覆盖 A–T、AL–AT、BS、BW |
-| `src/ui/timeline/LyricTrack.tsx` | 全量 | 行级 / 字级渲染与拖动热区，覆盖 A–T、BE、BI–BL、BW |
-| `src/ui/timeline/LyricBlock.tsx` | 全量 | 字卡渲染、chip、行首热区，覆盖 A–P、BE、BI–BL、BW |
+| `src/ui/timeline/LyricTrack.tsx` | 全量 | 行级 / 字级渲染与拖动热区，覆盖 A–T、BE、BI–BL、BW、CA |
+| `src/ui/timeline/virtualTime.ts` | CA | 行级 / 字级虚拟时间解析：虚拟坐标只用于排布，不写回放层 |
+| `src/ui/timeline/LyricBlock.tsx` | 全量 | 字卡渲染、chip、行首热区，覆盖 A–P、BE、BI–BL、BW、CA |
 | `src/ui/timeline/Scrollbar.tsx` | AR、AW、BW | 滚动条拖拽暂停音频（AR / AW）、移动端拇指命中（BW） |
 | `src/ui/timeline/WaveformLayer.tsx` | BQ、AW、BW | 空状态蒙版（BQ）、平移暂停（AW）、触屏平移 / 缩放（BW） |
 | `src/ui/timeline/TimeRuler.tsx` | AX、AZ、BA | 尺子擦洗暂停（AX）、网格吸附与辅助线（AZ / BA） |
