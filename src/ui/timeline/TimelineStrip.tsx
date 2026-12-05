@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { getReplayedLineTimes, getReplayedWordTime } from '@core'
+import { deriveVisibleLines, getReplayedLineTimes, getReplayedWordTime } from '@core'
 import { useAdapters } from '../context/AdapterContext'
 import { useEditorStore } from '../stores/editorStore'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -57,7 +57,7 @@ export function TimelineStrip() {
    * 只能经 ref 调用；滚轮一开始就掐掉进行中的惯性。
    */
   const cancelMomentumRef = useRef<(() => void) | null>(null)
-  const lines = useEditorStore((state) => state.document.lines)
+  const document = useEditorStore((state) => state.document)
   const replay = useEditorStore((state) => state.replay)
   const audioDurationMs = useEditorStore((state) => state.audioAsset?.durationMs ?? 0)
 
@@ -73,10 +73,11 @@ export function TimelineStrip() {
     return () => attachViewport(null)
   }, [attachViewport])
 
-  // 时长 = 音频时长与全部时间戳（含字级）的最大值，再留一段尾巴
+  // 时长 = 音频时长与全部时间戳（含字级）的最大值，再留一段尾巴。
+  // 行集必须走可见行：应用内切分只写回放覆盖表，document 行看不到切分出来的字卡。
   const durationMs = useMemo(() => {
     let maxTimeMs = 0
-    for (const line of lines) {
+    for (const line of deriveVisibleLines(document, replay)) {
       for (const timeMs of getReplayedLineTimes(replay, line.id)) {
         if (timeMs > maxTimeMs) maxTimeMs = timeMs
       }
@@ -86,7 +87,7 @@ export function TimelineStrip() {
       }
     }
     return Math.max(audioDurationMs, maxTimeMs, MIN_DURATION_MS) + DURATION_TAIL_MS
-  }, [lines, replay, audioDurationMs])
+  }, [document, replay, audioDurationMs])
 
   useEffect(() => {
     kernel.setDuration(durationMs)

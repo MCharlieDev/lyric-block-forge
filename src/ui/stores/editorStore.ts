@@ -48,6 +48,32 @@ function computeReplay(document: LyricDocument, log: OperationLog): ReplayState 
 }
 
 /**
+ * 可见行索引（按 `replay` 对象缓存）。
+ *
+ * **为什么不能读 `document.lines`**：`document` 是导入时的基线，应用内切分
+ * （`word-segments`）只把结果写进回放覆盖表，文档行的 `wordTimestamps` 仍是
+ * 切分前的旧数组。拿它当「字级数量 / 字级下标 / 行文本」的边界，切分出来的字
+ * 会被整批判越界，表现为「空格不落盘、拖字卡回弹、拖行块字卡不跟」。
+ *
+ * 所有写入口都必须经这里取可见行；`replay` 每次变更都是新对象，
+ * `WeakMap` 随之失效，不会读到过期索引。
+ */
+const visibleLineIndexCache = new WeakMap<ReplayState, Map<string, LyricLine>>()
+
+function visibleLineOf(
+  document: LyricDocument,
+  replay: ReplayState,
+  lineId: string,
+): LyricLine | undefined {
+  let index = visibleLineIndexCache.get(replay)
+  if (index === undefined) {
+    index = new Map(deriveVisibleLines(document, replay).map((line) => [line.id, line]))
+    visibleLineIndexCache.set(replay, index)
+  }
+  return index.get(lineId)
+}
+
+/**
  * 按"当前存在的行"对账选择里的行引用（纯函数）。
  *
  * **行已不存在才清，行还在就原样保留**：注意"未打轴"是合法状态而非无效状态，
@@ -239,7 +265,9 @@ function commitLineSelection(
 ): Pick<EditorState, 'selection' | 'wordCursor'> {
   const selection: SelectionState = { ...state.selection, lineIds, activeLineId, anchorLineId }
   if (activeLineId === null) return { selection, wordCursor: null }
-  const line = state.document.lines.find((item) => item.id === activeLineId)
+  // 字级边界取可见行：行模型里没有「应用内切分」的结果（切分只写回放覆盖表），
+  // 用 document 行会让切分出来的字级被当成 0 个字，游标永远落不下来。
+  const line = visibleLineOf(state.document, state.replay, activeLineId)
   const wordCount = line === undefined ? 0 : line.wordTimestamps.length
   // 「有字级」= 该行确实有字级时间；只切分、时间被 clearLineTime 清空的行不落游标
   const hasWordTime =
@@ -362,9 +390,12 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   nudgeLine: (lineId, deltaMs) => {
     if (!Number.isFinite(deltaMs) || deltaMs === 0) return
-    const { document, log } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    const { document, replay, log } = get()
+    // 可见行：应用内切分只写回放覆盖表，document 行的字级数组仍是切分前的旧值。
+    // 用旧数组会漏掉全部切分字卡，表现为「行级移了、字卡原地不动」。
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return
+    const text = effectiveLineText(document, replay, lineId)?.text ?? line.text
     const next = appendOperation(log, {
       kind: 'manual-nudge',
       scope: {
@@ -374,7 +405,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
         timeRange: null,
       },
       delta: { mode: 'offset', offsetMs: deltaMs },
-      description: `手动微调「${line.text}」（${deltaMs > 0 ? '+' : ''}${deltaMs}ms）`,
+      description: `手动微调「${text}」（${deltaMs > 0 ? '+' : ''}${deltaMs}ms）`,
       baseVersion: document.version,
     })
     set({ log: next, replay: computeReplay(document, next) })
@@ -382,16 +413,18 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   stampLine: (lineId, timeMs) => {
     if (!Number.isFinite(timeMs) || timeMs < 0) return
-    const { document, log } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    const { document, replay, log } = get()
+    // 取可见行只为拿到有效文本（切分 / 编辑后的行文本可能已被覆盖）
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return
+    const text = effectiveLineText(document, replay, lineId)?.text ?? line.text
     const landedMs = Math.round(timeMs)
     const next = appendOperation(log, {
       kind: 'manual-timestamp',
       // 未打轴行的字级时间戳本来就不存在，没有可联动的内容
       scope: { lineIds: [lineId], wordRefs: [], timeRange: null },
       delta: { mode: 'absolute', values: [{ lineId, wordIndex: null, timeMs: landedMs }] },
-      description: `手动打轴「${line.text}」（${formatTimecode(landedMs)}）`,
+      description: `手动打轴「${text}」（${formatTimecode(landedMs)}）`,
       baseVersion: document.version,
     })
     set({ log: next, replay: computeReplay(document, next) })
@@ -401,7 +434,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     if (!Number.isFinite(timeMs) || timeMs < 0) return
     if (!Number.isInteger(wordIndex) || wordIndex < 0) return
     const { document, replay, log } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    // 可见行 = 渲染与回放的真源；document 行在「应用内切分」后仍是切分前的字级数组
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return
     // 越界下标静默拒绝：游标可能因切分被改写而失效
     if (wordIndex >= line.wordTimestamps.length) return
@@ -454,7 +488,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   setLineStartWithPush: (lineId, newStartMs) => {
     if (!Number.isFinite(newStartMs) || newStartMs < 0) return
     const { document, log, replay } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    // 被推平的字卡同样以可见行为准（切分结果只在回放层）
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return
     const landedMs = Math.round(newStartMs)
     // 被越过的字卡：时间早于新行首，绝对定位下会落到块左缘之外
@@ -568,7 +603,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   setWordTimestamps: (lineId, values) => {
     const { document, replay, log } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    // 可见行：被删除的行不能再写日志（document 里仍留着它）
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return null
     // 内部一律整数毫秒：只收有限、非负的值，逐项四舍五入
     const changes = values
@@ -616,7 +652,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     const offsetMs = Math.round(deltaMs)
     if (offsetMs === 0) return
     const { document, replay, log } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    // 字级下标上界同样取可见行：否则切分出来的字会全部被判越界，拖动被静默丢弃
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return
     // 去重 + 剔除越界下标 + 剔除当前无回放时间的字（未打轴的字不参与平移）
     const validIndices = Array.from(new Set(wordIndices))
@@ -682,7 +719,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   setLineTime: (lineId, timeMs) => {
     if (!Number.isFinite(timeMs) || timeMs < 0) return
     const { document, replay, log } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    // wordRefs 取可见行：切分出的字也要出现在日志范围内
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return
     const landedMs = Math.round(timeMs)
     const current = getReplayedLineTime(replay, lineId)
@@ -714,7 +752,7 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     const { document, replay, log } = get()
     const current = getReplayedLineTime(replay, lineId)
     if (current === null) return
-    const line = document.lines.find((item) => item.id === lineId)
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return
     // 带上全部字级：清空要连字级时间一起删，但 scope 里的 wordRefs 不参与删除判定，
     // 只用于日志展示"这一行的哪些字受影响"
@@ -731,7 +769,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
 
   commitWordSegments: (lineId, segments, opts) => {
     const { document, replay, log } = get()
-    const line = document.lines.find((item) => item.id === lineId)
+    // 可见行：被删除的行不能再切分（document 里仍留着它）
+    const line = visibleLineOf(document, replay, lineId)
     if (line === undefined) return { ok: false, reason: 'line-not-found' }
     if (segments.length === 0) return { ok: false }
     // 调用方自带时间时先校验：长度对不上或含非法值都整笔拒绝，不写日志
@@ -991,6 +1030,18 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     // 字级游标由行级派生（有字级落首字，无字级清空）
     set(commitLineSelection(get(), lineId ? [lineId] : [], lineId, lineId)),
 
+  selectWordAt: (lineId, wordIndex) => {
+    const current = get()
+    // 只接受可见行：避免把不存在的 id 写进选区
+    const line = visibleLineOf(current.document, current.replay, lineId)
+    if (line === undefined) return
+    const inSelection = current.selection.lineIds.includes(lineId)
+    // 多选时保留选区与锚点，只把活动行挪过去；未选中则等价单选
+    const lineIds = inSelection ? current.selection.lineIds : [lineId]
+    const anchorLineId = inSelection ? current.selection.anchorLineId : lineId
+    set(commitLineSelection(current, lineIds, lineId, anchorLineId, wordIndex))
+  },
+
   setCursorOnly: (lineId) =>
     set({
       selection: {
@@ -1105,14 +1156,23 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     set(commitLineSelection(get(), nextLineIds, nextActive, nextAnchor))
   },
 
-  setWordCursor: (lineId, wordIndex = 0) =>
+  setWordCursor: (lineId, wordIndex = 0) => {
+    // 跨行护栏：游标只允许落在活动行。字卡旧接线若还有漏网，会在这里被纠正成完整选区变更，
+    // 而不是留下「游标指向非活动行」这种会被 selectWordCursor 静默过滤掉的非法态。
+    // activeLineId 为 null 时保留「有游标无选区」合法退化态（resolveActiveLine 会自愈补选区）。
+    const activeLineId = get().selection.activeLineId
+    if (lineId !== null && activeLineId !== null && lineId !== activeLineId) {
+      get().selectWordAt(lineId, wordIndex)
+      return
+    }
     set({
       // lineId 为 null = 清空游标；wordIndex 必须是非负整数，否则退化为首字
       wordCursor:
         lineId === null
           ? null
           : { lineId, wordIndex: Number.isInteger(wordIndex) && wordIndex >= 0 ? wordIndex : 0 },
-    }),
+    })
+  },
 
   setPlayhead: (timeMs) =>
     set({ playback: { ...get().playback, playheadMs: Math.max(0, Math.round(timeMs)) } }),

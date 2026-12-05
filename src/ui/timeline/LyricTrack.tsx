@@ -81,6 +81,7 @@ export function LyricTrack() {
   /** 字级游标：只读派生（游标属于当前活动行），视觉高亮与空格打轴共用同一份状态 */
   const wordCursor = useEditorStore(selectWordCursor)
   const setWordCursor = useEditorStore((state) => state.setWordCursor)
+  const selectWordAt = useEditorStore((state) => state.selectWordAt)
   const stampLine = useEditorStore((state) => state.stampLine)
   const setLineStartWithPush = useEditorStore((state) => state.setLineStartWithPush)
   const moveLinesByOffset = useEditorStore((state) => state.moveLinesByOffset)
@@ -520,7 +521,9 @@ export function LyricTrack() {
             .map((value) => Number.parseInt(value, 10))
             .filter((value) => Number.isInteger(value))
     if (pressedLayout?.mode === 'word' && !isDegraded && chipIndices.length > 0) {
-      setWordCursor(pressedLineId, chipIndices[0])
+      // 按下只做「本行已经是活动行」的即时反馈；跨行落点延后到松手，
+      // 否则 pointerdown 就改选区，Ctrl/Shift 点击的基准会被偷掉。
+      if (activeLineId === pressedLineId) setWordCursor(pressedLineId, chipIndices[0])
     }
     // 拦住默认行为，避免拖动时选中文字
     event.preventDefault()
@@ -834,8 +837,12 @@ export function LyricTrack() {
         clearSessionStyles(session)
         // 先补选区：选中会按行级重新派生游标（落首字）
         handleSelectBlock(session.pressedLineId, session.modifiers)
-        // 再把游标钉回被点的字卡（否则派生结果会覆盖掉点击落点）
-        if (session.wordIndices !== undefined && session.wordIndices.length > 0) {
+        // 再把游标钉回被点的字卡（仅当活动行仍是本行；Ctrl 减选后活动行已不在本行，不钉）
+        if (
+          session.wordIndices !== undefined &&
+          session.wordIndices.length > 0 &&
+          useEditorStore.getState().selection.activeLineId === session.pressedLineId
+        ) {
           setWordCursor(session.pressedLineId, session.wordIndices[0])
         }
         return
@@ -856,6 +863,10 @@ export function LyricTrack() {
         session.wordIndices !== undefined
       ) {
         nudgeWordsByOffset(session.wordLineId, session.wordIndices, deltaMs)
+      }
+      // 活动行跟随被拖行（夹到 0 / 未越阈值也跟）：字卡落点统一走选区单源
+      if (session.wordLineId !== undefined && session.wordIndices !== undefined) {
+        selectWordAt(session.wordLineId, session.wordIndices[0])
       }
       return
     }
@@ -892,25 +903,21 @@ export function LyricTrack() {
     // 未越阈值 = 一次点击：按点选语义派发（无修饰键时即普通单选，保零.3）
     if (!session.dragging) {
       clearSessionStyles(session)
-      // 点行体（非字卡）且未按修饰键：字级游标落到该行首字；该行没有切分则清空游标。
+      handleSelectBlock(session.pressedLineId, session.modifiers)
+      // 点行体（非字卡）且未按修饰键：已切分的行把游标钉回首字。
+      // selectLine → commitLineSelection 只在「行内已有回放字级时间」时派生游标；
+      // 「已切分但从未打时间」的行会得到 null，这里补一钉，保留改前点行即出蓝光的手感。
       // 指针捕获会把 event.target 重定向到平面容器，故用坐标反查真实命中元素。
       const hit = window.document.elementFromPoint(event.clientX, event.clientY)
       const onWordCard = hit !== null && hit.closest('[data-word-chip], [data-word-strip]') !== null
       const plainClick =
         !session.modifiers.ctrl && !session.modifiers.meta && !session.modifiers.shift && !event.altKey
       if (!onWordCard && plainClick) {
-        const pressedLayout = laidOutRef.current.find(
-          (item) => item.row.line.id === session.pressedLineId,
-        )
-        if (pressedLayout !== undefined) {
-          if (pressedLayout.row.line.wordTimestamps.length > 0) {
-            setWordCursor(session.pressedLineId, 0)
-          } else {
-            setWordCursor(null)
-          }
+        const pressed = laidOutRef.current.find((item) => item.row.line.id === session.pressedLineId)
+        if (pressed !== undefined && pressed.row.line.wordTimestamps.length > 0) {
+          setWordCursor(session.pressedLineId, 0)
         }
       }
-      handleSelectBlock(session.pressedLineId, session.modifiers)
       return
     }
 

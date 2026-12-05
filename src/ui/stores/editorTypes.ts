@@ -480,6 +480,16 @@ export interface EditorState {
    */
   setWordCursor: (lineId: string | null, wordIndex?: number) => void
   /**
+   * 选中某行的某个字：行选区与字级游标一次落定（字卡点击 / 拖动提交的唯一入口）。
+   *
+   * 内部走 commitLineSelection，因此游标一定落在 activeLineId 上：
+   * - 该行已在选区：lineIds / anchorLineId 原样保留，只把 activeLineId 挪到该行；
+   * - 该行不在选区：等价单选（lineIds=[lineId]，anchorLineId=lineId）；
+   * - 行不可见：静默返回，不写半个状态；
+   * - wordIndex 越界：由 commitLineSelection 夹到末字。
+   */
+  selectWordAt: (lineId: string, wordIndex: number) => void
+  /**
    * 给某个字打轴（空格打轴的字级分支），可撤销。
    *
    * 落**一条** `word-timestamp`（`absolute`）：

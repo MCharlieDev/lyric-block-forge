@@ -13,6 +13,24 @@ export default async function testBI(cdp, checks) {
   const ids = await ev(cdp, '__lrc.ids()')
   const [l0, l1] = ids
 
+  // 应用内切分出来的字只存在于回放覆盖表：`__lrc.wordTimes` 以 document 行长度为准，
+  // 对这类行恒返回空，因此按 replay 键读。
+  const replayWordTimes = (lineId) =>
+    ev(
+      cdp,
+      `(function(){
+        var st = __lrc.store.getState();
+        var id = ${J(lineId)};
+        var keys = Object.keys(st.replay.wordTimestamps).filter(function (k) {
+          return k.indexOf(id + '#') === 0;
+        });
+        keys.sort(function (a, b) {
+          return Number(a.slice(id.length + 1)) - Number(b.slice(id.length + 1));
+        });
+        return keys.map(function (k) { return st.replay.wordTimestamps[k]; });
+      })()`,
+    )
+
   // ---------- BI.a：清空行级时间后按空格 → 行级 + word0 同一条日志 ----------
   await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l0)})`)
   await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
@@ -283,4 +301,211 @@ export default async function testBI(cdp, checks) {
     pointF1 !== null && cursorF1 === null,
     JSON.stringify({ pointF1, cursorF1 }),
   )
+
+  // ---------- BI.g：点非活动行字卡 → 活动行跟随，空格打该行 ----------
+  // 不依赖前面用例的残留值：先清空 l0 时间，再重建 13000 / 14000 两个字级时间
+  await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l0)})`)
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+  await ev(cdp, '__lrc.store.getState().setPlayhead(13000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  await ev(cdp, '__lrc.store.getState().setPlayhead(14000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  // 让 l0 变成非活动行（末字打完后活动行已推进到 l1，这里显式再选一次兜底）
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l1)})`)
+  const wordsG = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  assert(
+    checks,
+    'BI.g 造态：l0 两字 13000/14000 且为非活动行',
+    wordsG !== null && wordsG[0] === 13000 && wordsG[1] === 14000,
+    JSON.stringify(wordsG),
+  )
+  await setView(cdp, 12800, 2600)
+  const chipG = await ev(cdp, `__lrc.chipRect(${J(l0)}, 1)`)
+  assert(checks, 'BI.g 命中非活动行字卡', chipG !== null, JSON.stringify(chipG))
+  if (chipG !== null) {
+    const gx = Math.round(chipG.x)
+    const gy = Math.round(chipG.y)
+    await mouse(cdp, 'mousePressed', gx, gy, { buttons: 1 })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', gx, gy, { buttons: 0 })
+    await sleep(40)
+  }
+  const cursorG = await ev(cdp, '__lrc.wordCursor()')
+  const selG = await ev(cdp, '__lrc.sel()')
+  const chipCursorG = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l0)});return b?b.querySelectorAll('[data-word-chip][data-word-cursor]').length:-1})()`,
+  )
+  const timesL1BeforeG = await ev(cdp, `__lrc.times(${J(l1)})`)
+  assert(
+    checks,
+    'BI.g 点非活动行字卡 → 活动行跟随、游标落该字、蓝光一格',
+    cursorG !== null &&
+      cursorG.lineId === l0 &&
+      cursorG.wordIndex === 1 &&
+      selG.activeLineId === l0 &&
+      chipCursorG === 1,
+    JSON.stringify({ cursorG, selG, chipCursorG }),
+  )
+  await ev(cdp, '__lrc.store.getState().setPlayhead(16000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  const wordsG2 = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  const lastG = await ev(cdp, '__lrc.last()')
+  const timesL1AfterG = await ev(cdp, `__lrc.times(${J(l1)})`)
+  assert(
+    checks,
+    'BI.g 空格打到被点行（word-timestamp，旧活动行不变）',
+    wordsG2 !== null &&
+      wordsG2[1] === 16000 &&
+      lastG !== null &&
+      lastG.kind === 'word-timestamp' &&
+      JSON.stringify(timesL1BeforeG) === JSON.stringify(timesL1AfterG),
+    JSON.stringify({ wordsG2, kind: lastG && lastG.kind, timesL1BeforeG, timesL1AfterG }),
+  )
+
+  // ---------- BI.h：拖非活动行字卡 → 活动行跟随 ----------
+  await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l0)})`)
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+  await ev(cdp, '__lrc.store.getState().setPlayhead(13000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  await ev(cdp, '__lrc.store.getState().setPlayhead(14000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l1)})`)
+  const viewH = await setView(cdp, 12800, 2600)
+  const ppmsH = viewH.info && viewH.info.pixelsPerMs ? viewH.info.pixelsPerMs : 0
+  const chipH = await ev(cdp, `__lrc.chipRect(${J(l0)}, 0)`)
+  assert(
+    checks,
+    'BI.h 命中非活动行首字卡（视口几何可用）',
+    chipH !== null && ppmsH > 0,
+    JSON.stringify({ chipH, ppmsH }),
+  )
+  if (chipH !== null && ppmsH > 0) {
+    const hx = Math.round(chipH.x)
+    const hy = Math.round(chipH.y)
+    // 水平拖 +100ms 对应的像素；至少 6px 保证越过 4px 拖动阈值
+    const dx = Math.max(6, Math.round(100 * ppmsH))
+    await mouse(cdp, 'mousePressed', hx, hy, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', hx + dx, hy, { buttons: 1, button: 'left' })
+    await sleep(20)
+    await mouse(cdp, 'mouseReleased', hx + dx, hy, { buttons: 0 })
+    await sleep(80)
+  }
+  const wordsH = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  const cursorH = await ev(cdp, '__lrc.wordCursor()')
+  const selH = await ev(cdp, '__lrc.sel()')
+  assert(
+    checks,
+    'BI.h 拖非活动行字卡 → 字级平移 + 活动行跟随',
+    wordsH !== null &&
+      Math.abs(wordsH[0] - 13100) <= 1 &&
+      cursorH !== null &&
+      cursorH.lineId === l0 &&
+      cursorH.wordIndex === 0 &&
+      selH.activeLineId === l0,
+    JSON.stringify({ wordsH, cursorH, selH }),
+  )
+  await ev(cdp, '__lrc.store.getState().setPlayhead(16000)')
+  await keyPress(cdp, 'Space', ' ', 32)
+  const wordsH2 = await ev(cdp, `__lrc.wordTimes(${J(l0)})`)
+  const lastH = await ev(cdp, '__lrc.last()')
+  const wordsH1 = await ev(cdp, `__lrc.wordTimes(${J(l1)})`)
+  assert(
+    checks,
+    'BI.h 空格打到被拖行（word-timestamp）',
+    wordsH2 !== null && wordsH2[0] === 16000 && lastH !== null && lastH.kind === 'word-timestamp',
+    JSON.stringify({ wordsH2, kind: lastH && lastH.kind }),
+  )
+  assert(
+    checks,
+    'BI.h 原活动行 l1 字级时间保持为空',
+    Array.isArray(wordsH1) && wordsH1.every((t) => t === null),
+    JSON.stringify(wordsH1),
+  )
+
+  // ---------- BI.i：应用内切分只写回放 → 单行微调必须带着字卡一起走 ----------
+  // 根因回归：stampWordAt / nudgeWordsByOffset / nudgeLine 若拿 document 行的字级数组
+  // 当边界，切分出来的字会被整批判越界。这里用无字级的纯文本行现场切分。
+  const splitTarget = await ev(
+    cdp,
+    `(function(){
+      var st = __lrc.store.getState();
+      var vis = __lrc.visibleIds();
+      for (var i = 2; i < vis.length; i++) {
+        var l = st.document.lines.find(function (x) { return x.id === vis[i]; });
+        if (l && l.wordTimestamps.length === 0 && l.text.length >= 3) {
+          return { id: l.id, text: l.text };
+        }
+      }
+      return null;
+    })()`,
+  )
+  assert(checks, 'BI.i 找到纯文本目标行', splitTarget !== null, JSON.stringify(splitTarget))
+  if (splitTarget !== null) {
+    const lid = splitTarget.id
+    const text = splitTarget.text
+    const n = text.length
+    const cut1 = Math.floor(n / 3)
+    const cut2 = Math.floor((2 * n) / 3)
+    const segs = [
+      { start: 0, end: cut1, text: text.slice(0, cut1) },
+      { start: cut1, end: cut2, text: text.slice(cut1, cut2) },
+      { start: cut2, end: n, text: text.slice(cut2) },
+    ]
+    const commit = await ev(
+      cdp,
+      `__lrc.store.getState().commitWordSegments(${J(lid)}, ${J(segs)}, { placementStartMs: 20000 })`,
+    )
+    assert(checks, 'BI.i 切分提交成功', commit && commit.ok === true, JSON.stringify(commit))
+    const docWords = await ev(
+      cdp,
+      `(function(){var s=__lrc.store.getState();var l=s.document.lines.find(function(x){return x.id===${J(lid)}});return l.wordTimestamps.length})()`,
+    )
+    assert(checks, 'BI.i 文档行字级仍为空（切分只写回放）', docWords === 0, `docWords=${docWords}`)
+    const lineBefore = await ev(cdp, `__lrc.times(${J(lid)})`)
+    const wordsI = await replayWordTimes(lid)
+    assert(
+      checks,
+      'BI.i 回放层三字 + 行级时间已就位',
+      wordsI !== null && wordsI.length === 3 && lineBefore.length === 1,
+      JSON.stringify({ wordsI, lineBefore }),
+    )
+    await ev(cdp, `__lrc.store.getState().selectLine(${J(lid)})`)
+    await ev(cdp, '__lrc.store.getState().setWordCursor(null)')
+    await keyPress(cdp, 'ArrowRight', 'ArrowRight', 39)
+    const lineAfter = await ev(cdp, `__lrc.times(${J(lid)})`)
+    const wordsAfter = await replayWordTimes(lid)
+    const lastI = await ev(cdp, '__lrc.last()')
+    assert(
+      checks,
+      'BI.i 单行 +10ms：行级与三张字卡同步平移',
+      Array.isArray(wordsAfter) &&
+        wordsAfter.length === 3 &&
+        lineAfter[0] === lineBefore[0] + 10 &&
+        wordsAfter.every((time, index) => time === wordsI[index] + 10) &&
+        lastI !== null &&
+        lastI.kind === 'manual-nudge' &&
+        lastI.scope.wordRefs.length === 3,
+      JSON.stringify({ lineBefore, lineAfter, wordsI, wordsAfter, last: lastI && lastI.kind }),
+    )
+
+    // ---------- BI.j：行首拖动越过字卡 → 被推平的字卡跟随新行首 ----------
+    const pushedTo = wordsAfter[1] + 5
+    await ev(cdp, `__lrc.store.getState().setLineStartWithPush(${J(lid)}, ${pushedTo})`)
+    const lineJ = await ev(cdp, `__lrc.times(${J(lid)})`)
+    const wordsJ = await replayWordTimes(lid)
+    const lastJ = await ev(cdp, '__lrc.last()')
+    assert(
+      checks,
+      'BI.j 行首推到第 2 字之后：前两字被推平、第 3 字不动',
+      lineJ[0] === pushedTo &&
+        wordsJ[0] === pushedTo &&
+        wordsJ[1] === pushedTo &&
+        wordsJ[2] === wordsAfter[2] &&
+        lastJ !== null &&
+        lastJ.kind === 'manual-timestamp',
+      JSON.stringify({ pushedTo, lineJ, wordsJ, last: lastJ && lastJ.kind }),
+    )
+  }
 }
