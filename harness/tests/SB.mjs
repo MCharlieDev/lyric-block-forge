@@ -100,10 +100,30 @@ async function setProjectInput(cdp, file) {
   )
 }
 
-/** 等确认弹窗出现并点确认。 */
-async function confirmProjectImport(cdp, timeoutMs = 8000) {
+/** 等确认弹窗出现并点确认。`checks` 只由首个调用点传入：弹窗按钮间距只锁一次。 */
+async function confirmProjectImport(cdp, timeoutMs = 8000, checks = null) {
   const opened = await waitFor(cdp, `document.querySelector('[data-confirm-ok]') ? 1 : 0`, timeoutMs)
   if (!opened) throw new Error('导入确认弹窗未出现')
+  if (checks !== null) {
+    // SB.confirm-gap：取消右边界 → 确认左边界 = 16px（±1），锁住 ConfirmDialog 按钮间距
+    const confirmGap = await ev(
+      cdp,
+      `(function(){
+         var cancel = document.querySelector('[data-confirm-cancel]');
+         var ok = document.querySelector('[data-confirm-ok]');
+         if (cancel === null || ok === null) return null;
+         var c = cancel.getBoundingClientRect();
+         var o = ok.getBoundingClientRect();
+         return { gap: o.left - c.right, cancelRight: c.right, okLeft: o.left };
+       })()`,
+    )
+    assert(
+      checks,
+      'SB.confirm-gap 取消右边界 → 确认左边界 = 16px（15~17）',
+      confirmGap !== null && confirmGap.gap >= 15 && confirmGap.gap <= 17,
+      J(confirmGap),
+    )
+  }
   await ev(cdp, `document.querySelector('[data-confirm-ok]').click()`)
 }
 
@@ -192,7 +212,7 @@ export default async function testSB(cdp, checks) {
 
   const fileB = writeProject('sb-b.lrcproj', JSON.stringify(docB))
   await setProjectInput(cdp, fileB)
-  await confirmProjectImport(cdp)
+  await confirmProjectImport(cdp, 8000, checks)
   const importedB = await waitFor(
     cdp,
     `(__lrc.times(${J(id3)})[0] === ${wantTime})

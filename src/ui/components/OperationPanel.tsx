@@ -96,7 +96,7 @@ export function OperationPanel() {
   }
 
   return (
-    <div data-operation-panel className="-mt-1 flex flex-col gap-3 text-neutral-200">
+    <div data-operation-panel className="flex flex-col gap-3 pt-2 text-neutral-200">
       {/* 顶排：音量圆钮 + 速率圆钮 + 播放条；弹层以本行为定位锚点向下展开 */}
       <div className="relative flex min-h-[44px] items-center gap-2">
         <button

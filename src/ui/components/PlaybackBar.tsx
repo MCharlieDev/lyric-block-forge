@@ -75,7 +75,7 @@ export function PlaybackBar() {
   }
 
   return (
-    <div className="flex h-10 shrink-0 items-center gap-1 overflow-hidden rounded-lg border border-divider bg-panel px-2 md:h-14 md:gap-4 md:px-4">
+    <div className="flex h-11 shrink-0 items-center gap-2 overflow-hidden rounded-lg border border-divider bg-panel px-3 md:h-14 md:gap-4 md:px-4">
       <button
         type="button"
         onClick={() => togglePlayback(adapters)}

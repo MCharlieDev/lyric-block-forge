@@ -276,6 +276,36 @@ export default async function testBV(cdp, checks) {
       J(sizes),
     )
 
+    // BV.u：日志抽屉「药丸底边 → 首个页签顶边」= 12px（±2），且把手容器底边 → 页签顶边 <= 12
+    const logTabGap = await ev(
+      cdp,
+      `(function(){
+         var handle = document.querySelector('[data-sheet-handle]');
+         var pill = handle === null ? null : handle.firstElementChild;
+         var tab = document.querySelector('[data-sheet-panel] nav button');
+         if (pill === null || tab === null) return null;
+         var p = pill.getBoundingClientRect();
+         var h = handle.getBoundingClientRect();
+         var t = tab.getBoundingClientRect();
+         return {
+           pillToTab: t.top - p.bottom,
+           handleToTab: t.top - h.bottom,
+           pillBottom: p.bottom,
+           handleBottom: h.bottom,
+           tabTop: t.top
+         };
+       })()`,
+    )
+    assert(
+      checks,
+      'BV.u 日志抽屉药丸底边 → 首个页签顶边 = 12px（10~14），把手容器底边 → 页签顶边 <= 12',
+      logTabGap !== null &&
+        logTabGap.pillToTab >= 10 &&
+        logTabGap.pillToTab <= 14 &&
+        logTabGap.handleToTab <= 12,
+      J(logTabGap),
+    )
+
     await ev(
       cdp,
       `(function(){
@@ -454,22 +484,23 @@ export default async function testBV(cdp, checks) {
       J({ firstTop, closedByButton, reopenedTop, switched }),
     )
 
-    // BV.t：操作弹窗「把手底边 → 顶排按钮顶边」= 12px（±2）
+    // BV.t：操作弹窗「药丸底边 → 顶排按钮顶边」= 12px（±2）
     await sleep(350) // 抽屉展开是 CSS 过渡，位置必须在动画结束后取样
     const opGap = await ev(
       cdp,
       `(function(){
          var handle = document.querySelector('[data-sheet-handle]');
+         var pill = handle === null ? null : handle.firstElementChild;
          var btn = document.querySelector('[data-operation-panel] [data-op-action="volume"]');
-         if (handle === null || btn === null) return null;
-         var h = handle.getBoundingClientRect();
+         if (pill === null || btn === null) return null;
+         var p = pill.getBoundingClientRect();
          var b = btn.getBoundingClientRect();
-         return { gap: b.top - h.bottom, handleBottom: h.bottom, buttonTop: b.top };
+         return { gap: b.top - p.bottom, pillBottom: p.bottom, buttonTop: b.top };
        })()`,
     )
     assert(
       checks,
-      'BV.t 操作弹窗把手底边 → 顶排按钮顶边 = 12px（10~14）',
+      'BV.t 操作弹窗药丸底边 → 顶排按钮顶边 = 12px（10~14）',
       opGap !== null && opGap.gap >= 10 && opGap.gap <= 14,
       J(opGap),
     )

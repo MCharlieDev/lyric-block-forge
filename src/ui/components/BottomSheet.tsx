@@ -251,7 +251,7 @@ export function BottomSheet({
         <div ref={headerRef} className="relative shrink-0">
           <div
             data-sheet-handle
-            className="flex cursor-grab touch-none justify-center py-3 active:cursor-grabbing"
+            className="flex cursor-grab touch-none justify-center pb-1 pt-3 active:cursor-grabbing"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -271,7 +271,7 @@ export function BottomSheet({
         </div>
         <div
           data-sheet-body
-          className={fill ? 'flex min-h-0 flex-none flex-col' : 'flex-none overflow-y-auto p-4'}
+          className={fill ? 'flex min-h-0 flex-none flex-col' : 'flex-none overflow-y-auto px-3 pb-3'}
           style={{ height: bodyH }}
         >
           {children}
