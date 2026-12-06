@@ -59,7 +59,7 @@ function findScrollParent(element: HTMLElement): HTMLElement | null {
  * 前四个收进 ⋮ 打开的弹窗底部（弹窗底部**永远**有这四个，与外显与否无关）。
  * 「行编辑」⌄ 弹窗的内容是下一轮（B-UI-2）的事。
  */
-export function LyricBlockPanel() {
+export function LyricBlockPanel({ flat = false }: { flat?: boolean }) {
   const document = useEditorStore((state) => state.document)
   const replay = useEditorStore((state) => state.replay)
   // 订阅的是 document / replay 两个稳定引用，派生放在 useMemo 里：
@@ -281,6 +281,7 @@ export function LyricBlockPanel() {
       <PanelFrame
         title="歌词块"
         className="flex-1"
+        flat={flat}
         headerLead={
           <span className="flex min-w-0 shrink items-center gap-1">
             <input
@@ -323,7 +324,7 @@ export function LyricBlockPanel() {
           <span className="shrink-0 whitespace-nowrap text-[11px] text-neutral-500">共 {lines.length} 行</span>
         }
       >
-        <ul ref={listRef} className="divide-y divide-divider/60">
+        <ul ref={listRef} className={flat ? 'divide-y divide-divider/40' : 'divide-y divide-divider/60'}>
           {lines.map((line, index) => {
             const times = getReplayedLineTimes(replay, line.id)
             const isActive = line.id === activeLineId
@@ -442,7 +443,11 @@ export function LyricBlockPanel() {
                             return (
                               <span
                                 key={`${line.id}-${wordIndex}`}
-                                className="rounded border border-divider px-1.5 py-0.5 text-[11px] text-neutral-400"
+                                className={
+                                  flat
+                                    ? 'text-[11px] text-neutral-400'
+                                    : 'rounded border border-divider px-1.5 py-0.5 text-[11px] text-neutral-400'
+                                }
                               >
                                 {word.text}
                                 <span className="ml-1 font-mono text-neutral-600">

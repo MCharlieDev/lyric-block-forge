@@ -2,8 +2,8 @@ import { useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { LyricBlockPanel } from '../components/LyricBlockPanel'
 import { OperationPanel } from '../components/OperationPanel'
-import { PlaybackBar } from '../components/PlaybackBar'
 import { TimelineStrip } from '../timeline/TimelineStrip'
+import { MobilePlaybackBar } from './MobilePlaybackBar'
 import { MobileToolbar } from './MobileToolbar'
 import type { MobilePage } from './MobileToolbar'
 
@@ -235,8 +235,8 @@ export function MobileWorkspace() {
               page === 'lyrics' ? '' : 'pointer-events-none'
             }`}
           >
-            <PlaybackBar />
-            <LyricBlockPanel />
+            <MobilePlaybackBar />
+            <LyricBlockPanel flat />
           </section>
 
           {/* 页 1 接受内部滚动：面板内容高于可用区时纵向滚动，不裁切 */}

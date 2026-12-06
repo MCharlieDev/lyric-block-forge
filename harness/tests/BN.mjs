@@ -10,7 +10,7 @@ import { dragSheetDown } from '../lib/gestures.mjs'
  * 溢出，坐标点击不可靠（控件压缩留给 2c-2）。断言口径：
  * - 活动栏不渲染（`title="工作日志"` 消失）
  * - 布局 `footer` 内不再有播放条（播放条已移入主内容列）
- * - 全页仅一个 `[data-volume-control]`（防 CSS 双份渲染）
+ * - 全页仅一个 `[data-mobile-playbar]`（防 CSS 双份渲染）
  * - 播放条在歌词列表之上（波形下方、列表上方）
  */
 export default async function testBN(cdp, checks) {
@@ -28,11 +28,12 @@ export default async function testBN(cdp, checks) {
     const narrow = await ev(
       cdp,
       `(function(){
-        var vols = document.querySelectorAll('[data-volume-control]');
+        // R3b：播放条改由页 0 顶部的 MobilePlaybackBar 承担，不再含音量控件
+        var bars = document.querySelectorAll('[data-mobile-playbar]');
         var footers = document.querySelectorAll('footer');
         var inFooter = 0;
         for (var i = 0; i < footers.length; i++) {
-          if (footers[i].querySelector('[data-volume-control]')) inFooter++;
+          if (footers[i].querySelector('[data-mobile-playbar]')) inFooter++;
         }
         var h2s = document.querySelectorAll('h2');
         var lyric = null;
@@ -43,14 +44,14 @@ export default async function testBN(cdp, checks) {
             break;
           }
         }
-        var volRect = vols.length ? __lrc._rectOf(vols[0]) : null;
+        var barRect = bars.length ? __lrc._rectOf(bars[0]) : null;
         var lyricRect = lyric ? __lrc._rectOf(lyric) : null;
         return {
           innerWidth: window.innerWidth,
           activityBar: document.querySelector('[title="工作日志"]') !== null,
           footerWithVolume: inFooter,
-          volCount: vols.length,
-          volTop: volRect ? volRect.top : null,
+          barCount: bars.length,
+          barTop: barRect ? barRect.top : null,
           lyricTop: lyricRect ? lyricRect.top : null
         };
       })()`,
@@ -62,12 +63,12 @@ export default async function testBN(cdp, checks) {
     assert(checks, 'BN.a 视口切到窄屏（layout viewport ≤ 767）', narrow.innerWidth <= 767, J(narrow))
     assert(checks, 'BN.b 窄屏不渲染活动栏', narrow.activityBar === false, J(narrow.activityBar))
     assert(checks, 'BN.c 布局页脚内没有播放条', narrow.footerWithVolume === 0, J(narrow.footerWithVolume))
-    assert(checks, 'BN.d 播放条单实例（未双份渲染）', narrow.volCount === 1, J(narrow.volCount))
+    assert(checks, 'BN.d 播放条单实例（未双份渲染）', narrow.barCount === 1, J(narrow.barCount))
     assert(
       checks,
       'BN.e 播放条位于歌词列表上方',
-      narrow.volTop !== null && narrow.lyricTop !== null && narrow.volTop < narrow.lyricTop,
-      J({ volTop: narrow.volTop, lyricTop: narrow.lyricTop }),
+      narrow.barTop !== null && narrow.lyricTop !== null && narrow.barTop < narrow.lyricTop,
+      J({ barTop: narrow.barTop, lyricTop: narrow.lyricTop }),
     )
 
     // 3b：顶栏折叠的回归锁。桌面控件组改为 display:none 后，375px 不再触发
@@ -290,6 +291,157 @@ export default async function testBN(cdp, checks) {
     // 切回页 0，避免切页状态影响 finally 的桌面断言
     await clickToolbarButton('歌词')
     await sleep(200)
+
+    // R3b：页 0 顶部精简播放条（▶/⏸ + 时间 + 撤销 / 重做），不带滑块与打轴键。
+    const playbar = await ev(
+      cdp,
+      `(function(){
+        var page = document.querySelector('[data-mobile-page="lyrics"]');
+        var bar = page ? page.querySelector('[data-mobile-playbar]') : null;
+        var order = [];
+        if (bar !== null) {
+          var nodes = bar.querySelectorAll('[data-mobile-play],[data-mobile-time],[data-mobile-undo],[data-mobile-redo]');
+          for (var i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (el.hasAttribute('data-mobile-play')) order.push('play');
+            else if (el.hasAttribute('data-mobile-time')) order.push('time');
+            else if (el.hasAttribute('data-mobile-undo')) order.push('undo');
+            else order.push('redo');
+          }
+        }
+        var stampButtons = 0;
+        if (page !== null) {
+          var buttons = page.querySelectorAll('button');
+          for (var j = 0; j < buttons.length; j++) {
+            if ((buttons[j].textContent || '').trim() === '打轴') stampButtons++;
+          }
+        }
+        // R3b 去卡片框：歌词面板根 / 字级块都不能再带外框与胶囊
+        var frame = null;
+        var h2s = document.querySelectorAll('h2');
+        for (var k = 0; k < h2s.length; k++) {
+          if ((h2s[k].textContent || '').trim() !== '歌词块') continue;
+          var root = h2s[k].closest('header').parentElement;
+          var cs = getComputedStyle(root);
+          frame = {
+            border: cs.borderTopWidth,
+            radius: cs.borderTopLeftRadius,
+            bg: cs.backgroundColor
+          };
+          break;
+        }
+        var chip = null;
+        var chipTime = page ? page.querySelector('[data-line-row] span.ml-1.font-mono') : null;
+        if (chipTime !== null && chipTime.parentElement !== null) {
+          var pcs = getComputedStyle(chipTime.parentElement);
+          chip = { border: pcs.borderTopWidth, radius: pcs.borderTopLeftRadius };
+        }
+        return {
+          exists: bar !== null,
+          order: order,
+          barHeight: bar !== null ? __lrc._rectOf(bar).height : null,
+          ranges: page ? page.querySelectorAll('input[type="range"]').length : -1,
+          stampButtons: stampButtons,
+          frame: frame,
+          chip: chip
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BN.q 页 0 顶部播放条只含 ▶ / 时间 / 撤销 / 重做；播放条 44px，列表与字级块均为扁平',
+      playbar.exists === true &&
+        playbar.order.join(',') === 'play,time,undo,redo' &&
+        playbar.barHeight !== null &&
+        Math.abs(playbar.barHeight - 44) <= 1 &&
+        playbar.ranges === 0 &&
+        playbar.stampButtons === 0 &&
+        playbar.frame !== null &&
+        playbar.frame.border === '0px' &&
+        playbar.frame.radius === '0px' &&
+        playbar.chip !== null &&
+        playbar.chip.border === '0px' &&
+        playbar.chip.radius === '0px',
+      J(playbar),
+    )
+
+    // R3b：撤销 / 重做闭环。demo 五行都有旧时间，先新建一行拿到真基线 --:--.---
+    const prep = await ev(
+      cdp,
+      `(function(){
+        var s = __lrc.store.getState();
+        var id = s.appendBlankLine('撤销重做测试');
+        s.selectLine(id);
+        return { id: id };
+      })()`,
+    )
+    await sleep(150)
+    await clickToolbarButton('操作')
+    const stampClick = await ev(
+      cdp,
+      `(function(){
+        var btn = document.querySelector('[data-mobile-page="op"] [data-op-action="stamp"]');
+        if (btn === null) return { clicked: false };
+        btn.click();
+        return { clicked: true };
+      })()`,
+    )
+    await sleep(200)
+    await clickToolbarButton('歌词')
+    await sleep(200)
+
+    const readRowTime = async () =>
+      ev(
+        cdp,
+        `(function(){
+          var row = document.querySelector('[data-mobile-page="lyrics"] [data-line-row="${prep.id}"]');
+          var time = row ? row.querySelector('span.font-mono') : null;
+          return { text: time ? (time.textContent || '').trim() : null };
+        })()`,
+      )
+
+    const afterStamp = await readRowTime()
+    const undoClick = await ev(
+      cdp,
+      `(function(){
+        var btn = document.querySelector('[data-mobile-page="lyrics"] [data-mobile-undo]');
+        if (btn === null || btn.disabled) return { clicked: false, disabled: btn !== null && btn.disabled };
+        btn.click();
+        return { clicked: true, disabled: false };
+      })()`,
+    )
+    await sleep(200)
+    const afterUndo = await readRowTime()
+    const redoClick = await ev(
+      cdp,
+      `(function(){
+        var btn = document.querySelector('[data-mobile-page="lyrics"] [data-mobile-redo]');
+        if (btn === null || btn.disabled) return { clicked: false, disabled: btn !== null && btn.disabled };
+        btn.click();
+        return { clicked: true, disabled: false };
+      })()`,
+    )
+    await sleep(200)
+    const afterRedo = await readRowTime()
+
+    assert(
+      checks,
+      'BN.r 撤销 / 重做闭环（打轴 00:00.000 → 撤销回 --:--.--- → 重做恢复）',
+      stampClick.clicked === true &&
+        afterStamp.text === '00:00.000' &&
+        undoClick.clicked === true &&
+        afterUndo.text === '--:--.---' &&
+        redoClick.clicked === true &&
+        afterRedo.text === '00:00.000',
+      J({
+        stampClick,
+        afterStamp,
+        undoClick,
+        afterUndo,
+        redoClick,
+        afterRedo,
+      }),
+    )
   } finally {
     // 断言失败 / 抛错也必须还原桌面视口，否则后续组全部跑在手机视口里
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
@@ -309,6 +461,7 @@ export default async function testBN(cdp, checks) {
         return {
           count: vols.length,
           hasFooterBar: bar !== null,
+          mobileBars: document.querySelectorAll('[data-mobile-playbar]').length,
           bottom: r ? r.bottom : null,
           innerHeight: window.innerHeight
         };
@@ -319,6 +472,7 @@ export default async function testBN(cdp, checks) {
       'BN.f 恢复桌面视口后播放条回到页面底部',
       back.count === 1 &&
         back.hasFooterBar === true &&
+        back.mobileBars === 0 &&
         back.bottom !== null &&
         Math.abs(back.innerHeight - back.bottom) <= 20,
       J(back),

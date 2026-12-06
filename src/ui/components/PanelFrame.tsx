@@ -12,6 +12,8 @@ interface PanelFrameProps {
   actions?: ReactNode
   /** 追加的样式类 */
   className?: string
+  /** 移动端去卡片：去掉外框 / 圆角 / 底色与标题栏分隔线 */
+  flat?: boolean
   /** 面板内容 */
   children: ReactNode
 }
@@ -21,12 +23,25 @@ interface PanelFrameProps {
  * 内容区自带 `overflow-auto`，滚动条只出现在面板内部。
  * 属于纯展示组件，不含任何业务逻辑。
  */
-export function PanelFrame({ title, hint, headerLead, actions, className = '', children }: PanelFrameProps) {
+export function PanelFrame({
+  title,
+  hint,
+  headerLead,
+  actions,
+  className = '',
+  flat = false,
+  children,
+}: PanelFrameProps) {
+  // flat=false 的两串 class 与旧实现逐字符一致，保证桌面像素零变化
+  const outerClass = flat
+    ? 'flex min-h-0 flex-col overflow-hidden'
+    : 'flex min-h-0 flex-col overflow-hidden rounded-lg border border-divider bg-panel/50'
+  const headerClass = flat
+    ? 'flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-2'
+    : 'flex shrink-0 items-center justify-between gap-2 border-b border-divider px-3 py-1.5'
   return (
-    <div
-      className={`flex min-h-0 flex-col overflow-hidden rounded-lg border border-divider bg-panel/50 ${className}`}
-    >
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-divider px-3 py-1.5">
+    <div className={`${outerClass} ${className}`}>
+      <header className={headerClass}>
         <div className="flex items-baseline gap-2">
           <h2 className="shrink-0 whitespace-nowrap text-xs font-medium text-neutral-200">{title}</h2>
           {hint ? <span className="text-[11px] text-neutral-500">{hint}</span> : null}

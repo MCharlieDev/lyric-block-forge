@@ -389,6 +389,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
   selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [], wordIndices: [] },
   wordCursor: null,
   logView: { tab: 'all', filter: {}, archivedDisplay: 'thin', expandedEntryIds: [], focusEntryId: null },
+  // 重做栈只存在于内存：刷新 / 导入 / 恢复会话都会让旧 id 失效，组件侧另有防御
+  redoEntryIds: [],
   notice: null,
 
   clearNotice: () => set({ notice: null }),
@@ -425,6 +427,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       // 换文档 = 换文本流，旧游标的行 / 下标一律失效
       wordCursor: null,
       logView: { tab: 'all', filter: {}, archivedDisplay: 'thin', expandedEntryIds: [], focusEntryId: null },
+      // 新日志里不存在旧条目，重做栈整体作废
+      redoEntryIds: [],
     })
   },
 
@@ -464,6 +468,8 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       audioAsset,
       selection: { lineIds: [], activeLineId: null, anchorLineId: null, entryIds: [], wordIndices: [] },
       wordCursor: null,
+      // 恢复出来的日志与旧重做栈没有对应关系
+      redoEntryIds: [],
       playback: { ...get().playback, isPlaying: false, playheadMs: 0 },
     })
     useSettingsStore.getState().hydrate(settings)
@@ -1052,7 +1058,43 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     if (!hasTarget) return false
     const next = undoLast(log)
     const nextReplay = computeReplay(document, next)
-    set({ log: next, replay: nextReplay, selection: reconcileSelectionAfterUndo(document, nextReplay, selection) })
+    // 与撤销前逐条对比，收集本次由 active 翻成 undone 的条目，供重做使用
+    const redoEntryIds = next.entries
+      .filter((entry) => {
+        if (entry.status !== 'undone') return false
+        const before = log.entries.find((item) => item.id === entry.id)
+        return before !== undefined && before.status === 'active'
+      })
+      .map((entry) => entry.id)
+    set({
+      log: next,
+      replay: nextReplay,
+      selection: reconcileSelectionAfterUndo(document, nextReplay, selection),
+      redoEntryIds,
+    })
+    return true
+  },
+
+  redoLastAction: () => {
+    const { log, document, selection, redoEntryIds } = get()
+    if (redoEntryIds.length === 0) return false
+    // 防御：目标必须仍全部处于 undone；只要有一个失效就整体作废，避免串批次
+    const allUndone = redoEntryIds.every((entryId) => {
+      const entry = getEntry(log, entryId)
+      return entry !== null && entry.status === 'undone'
+    })
+    if (!allUndone) {
+      set({ redoEntryIds: [] })
+      return false
+    }
+    const next = restoreEntries(log, redoEntryIds)
+    const nextReplay = computeReplay(document, next)
+    set({
+      log: next,
+      replay: nextReplay,
+      selection: reconcileSelectionAfterUndo(document, nextReplay, selection),
+      redoEntryIds: [],
+    })
     return true
   },
 
@@ -1060,7 +1102,13 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     const { log, document, selection } = get()
     const next = undoByKind(log, kind)
     const nextReplay = computeReplay(document, next)
-    set({ log: next, replay: nextReplay, selection: reconcileSelectionAfterUndo(document, nextReplay, selection) })
+    set({
+      log: next,
+      replay: nextReplay,
+      selection: reconcileSelectionAfterUndo(document, nextReplay, selection),
+      // 绕开 undoLastAction 改历史：旧的重做批次不再可信
+      redoEntryIds: [],
+    })
   },
 
   undoSelectedEntries: () => {
@@ -1077,14 +1125,26 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
     }
     const next = undoEntries(log, targets)
     const nextReplay = computeReplay(document, next)
-    set({ log: next, replay: nextReplay, selection: reconcileSelectionAfterUndo(document, nextReplay, selection) })
+    set({
+      log: next,
+      replay: nextReplay,
+      selection: reconcileSelectionAfterUndo(document, nextReplay, selection),
+      // 绕开 undoLastAction 改历史：旧的重做批次不再可信
+      redoEntryIds: [],
+    })
   },
 
   restoreSelectedEntries: () => {
     const { log, document, selection } = get()
     const next = restoreEntries(log, selection.entryIds)
     const nextReplay = computeReplay(document, next)
-    set({ log: next, replay: nextReplay, selection: reconcileSelectionAfterUndo(document, nextReplay, selection) })
+    set({
+      log: next,
+      replay: nextReplay,
+      selection: reconcileSelectionAfterUndo(document, nextReplay, selection),
+      // 手动恢复同样绕开重做栈：旧批次作废
+      redoEntryIds: [],
+    })
   },
 
   toggleEntrySelection: (entryId) => {

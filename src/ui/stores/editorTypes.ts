@@ -112,6 +112,14 @@ export interface EditorState {
   /** 日志面板视图 */
   logView: LogViewState
   /**
+   * 最近一次「撤销最后一条」翻成 undone 的条目 id（仅保留最近一批）。
+   *
+   * 只由 {@link undoLastAction} 写入；绕开它改历史的入口（按种类撤销 / 批量撤销 /
+   * 批量恢复 / 导入 / 会话恢复）一律清空，避免重做出串批次的陈旧记录。
+   * 不持久化：刷新后重做栈自然清空。
+   */
+  redoEntryIds: string[]
+  /**
    * 一次性提示文案（如「所选记录中无可撤销项」）。
    *
    * 存放于状态而非组件里，是因为触发它的动作（批量撤销）由日志面板发起，
@@ -384,6 +392,13 @@ export interface EditorState {
    *   供 UI 决定是否提示「没有可撤销的记录」
    */
   undoLastAction: () => boolean
+  /**
+   * 恢复最近一次撤销的条目（重做）。
+   *
+   * @returns 是否真的恢复；`redoEntryIds` 为空、或其中任一 id 已不在日志 /
+   *   已不是 `undone` 时清空重做栈并返回 `false`（不写日志）
+   */
+  redoLastAction: () => boolean
   /** 按类型撤销（分级回退） */
   undoByKindAction: (kind: OperationKind) => void
   /** 批量撤销选中的记录 */
