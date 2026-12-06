@@ -443,7 +443,7 @@ export default async function testBN(cdp, checks) {
       }),
     )
 
-    // R3c：提词区——固定 96px、三行上下文跟随 activeLineId。
+    // R3c：提词区——固定 80px、三行上下文跟随 activeLineId。
     await clickToolbarButton('操作')
     await sleep(250)
     const focusSecond = await ev(
@@ -478,11 +478,11 @@ export default async function testBN(cdp, checks) {
     )
     assert(
       checks,
-      'BN.s 操作页顶部提词区 96px，三行顺序 prev/current/next，当前行跟随 activeLineId',
+      'BN.s 操作页顶部提词区 80px，三行顺序 prev/current/next，当前行跟随 activeLineId',
       focusSecond.id !== null &&
         prompter.exists === true &&
         prompter.height !== null &&
-        Math.abs(prompter.height - 96) <= 1 &&
+        Math.abs(prompter.height - 80) <= 1 &&
         prompter.order.join(',') === 'prev,current,next' &&
         prompter.currentText !== null &&
         prompter.currentText.indexOf('我把名字写在车窗上') >= 0 &&
@@ -567,9 +567,9 @@ export default async function testBN(cdp, checks) {
       focusFirst.id !== null &&
         plainWords.exists === true &&
         plainWords.texts.join('|') === '夜色渐深|风穿过长街' &&
-        plainWords.selected.join(',') === 'false,false' &&
+        plainWords.selected.join(',') === '0,0' &&
         pickSecond.called === true &&
-        afterPick.selected.join(',') === 'false,true',
+        afterPick.selected.join(',') === '0,1',
       J({ focusFirst, plainWords, pickSecond, afterPick }),
     )
   } finally {
