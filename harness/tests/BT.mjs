@@ -215,6 +215,34 @@ export default async function testBT(cdp, checks) {
         lyricsPage.opPanel === true,
       J({ backToLyrics, lyricsPage }),
     )
+
+    // R5：pager 的横滑不能被页内滚动容器盖掉——页 1 section 与 flat 面板内容层
+    // 都必须显式声明 touch-action: pan-y（默认 auto 会让浏览器接管横滑）。
+    const touchActions = await ev(
+      cdp,
+      `(function(){
+        var opPage = document.querySelector('[data-mobile-page="op"]');
+        var h2s = document.querySelectorAll('h2');
+        var flatContent = null;
+        for (var i = 0; i < h2s.length; i++) {
+          if ((h2s[i].textContent || '').trim() === '歌词块') {
+            // PanelFrame 根 → 最后一个直接子节点即内容滚动层
+            flatContent = h2s[i].closest('header').parentElement.lastElementChild;
+            break;
+          }
+        }
+        return {
+          opPage: opPage === null ? null : getComputedStyle(opPage).touchAction,
+          flatContent: flatContent === null ? null : getComputedStyle(flatContent).touchAction
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BT.f 页 1 section 与 flat 面板内容层的 computed touch-action 均为 pan-y（不被滚动容器盖掉）',
+      touchActions.opPage === 'pan-y' && touchActions.flatContent === 'pan-y',
+      J(touchActions),
+    )
   } finally {
     // 必须还原桌面视口，否则后续组全部跑在手机视口里
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)

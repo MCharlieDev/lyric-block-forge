@@ -110,6 +110,34 @@ export default async function testBU(cdp, checks) {
       J(sideEffect),
     )
 
+    // R5：分割线布局高仍 12px，但伪元素上下各外扩 6px，命中区 24px。
+    // 取中心 x，分别在 rect.top − 5 与 rect.bottom + 5 做命中测试。
+    const hotzone = await ev(
+      cdp,
+      `(function(){
+        var s = document.querySelector('[data-column-splitter]');
+        if (s === null) return { hasSplitter: false };
+        var r = s.getBoundingClientRect();
+        var cx = r.left + r.width / 2;
+        var topHit = document.elementFromPoint(cx, r.top - 5);
+        var bottomHit = document.elementFromPoint(cx, r.bottom + 5);
+        var hit = function(el){ return el !== null && (el === s || s.contains(el)); };
+        return {
+          hasSplitter: true,
+          hitTop: hit(topHit),
+          hitBottom: hit(bottomHit),
+          topTag: topHit === null ? null : topHit.tagName,
+          bottomTag: bottomHit === null ? null : bottomHit.tagName
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BU.g 分割线热区 24px：中心 x 处上下各 5px 都命中 [data-column-splitter]',
+      hotzone.hasSplitter === true && hotzone.hitTop === true && hotzone.hitBottom === true,
+      J(hotzone),
+    )
+
     // 桌面端不该有这条线（否则白占 20px，还多一条抢手势的横线）
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
     await sleep(250)

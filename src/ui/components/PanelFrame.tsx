@@ -39,6 +39,8 @@ export function PanelFrame({
   const headerClass = flat
     ? 'flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-2'
     : 'flex shrink-0 items-center justify-between gap-2 border-b border-divider px-3 py-1.5'
+  // 移动端 flat 时声明纵向手势：内容滚动容器默认 touch-action:auto 会盖掉 pager 的横滑
+  const contentClass = flat ? 'min-h-0 flex-1 overflow-auto touch-pan-y' : 'min-h-0 flex-1 overflow-auto'
   return (
     <div className={`${outerClass} ${className}`}>
       <header className={headerClass}>
@@ -49,7 +51,7 @@ export function PanelFrame({
         </div>
         {actions ? <div className="flex items-center gap-1">{actions}</div> : null}
       </header>
-      <div className="min-h-0 flex-1 overflow-auto">{children}</div>
+      <div className={contentClass}>{children}</div>
     </div>
   )
 }
