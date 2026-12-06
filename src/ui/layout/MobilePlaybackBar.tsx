@@ -44,7 +44,7 @@ export function MobilePlaybackBar() {
   return (
     <div
       data-mobile-playbar
-      className="flex h-11 shrink-0 items-center gap-2 bg-panel px-3 shadow-inner-line-b"
+      className="flex h-10 shrink-0 items-center gap-2 bg-panel px-3 shadow-inner-line-b"
     >
       <button
         data-mobile-play
@@ -53,15 +53,15 @@ export function MobilePlaybackBar() {
         aria-label={playback.isPlaying ? '暂停' : '播放'}
         disabled={!hasAudio}
         onClick={() => togglePlayback(adapters)}
-        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-neutral-200 disabled:opacity-40"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-neutral-200 disabled:opacity-40"
       >
         {playback.isPlaying ? (
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <rect x="6" y="4" width="4" height="16" rx="1" />
             <rect x="14" y="4" width="4" height="16" rx="1" />
           </svg>
         ) : (
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M7 4.5v15a1 1 0 0 0 1.5.86l13-7.5a1 1 0 0 0 0-1.72l-13-7.5A1 1 0 0 0 7 4.5Z" />
           </svg>
         )}
@@ -81,11 +81,11 @@ export function MobilePlaybackBar() {
         aria-label="撤销"
         disabled={!canUndo}
         onClick={() => undoLastAction()}
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-neutral-300 disabled:opacity-40"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-neutral-300 disabled:opacity-40"
       >
         <svg
-          width="18"
-          height="18"
+          width="16"
+          height="16"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -106,11 +106,11 @@ export function MobilePlaybackBar() {
         aria-label="重做"
         disabled={!canRedo}
         onClick={() => redoLastAction()}
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-neutral-300 disabled:opacity-40"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-neutral-300 disabled:opacity-40"
       >
         <svg
-          width="18"
-          height="18"
+          width="16"
+          height="16"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"

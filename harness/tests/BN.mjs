@@ -340,6 +340,9 @@ export default async function testBN(cdp, checks) {
           exists: bar !== null,
           order: order,
           barHeight: bar !== null ? __lrc._rectOf(bar).height : null,
+          playWidth: (function(){ var el = bar ? bar.querySelector('[data-mobile-play]') : null; return el ? __lrc._rectOf(el).width : null; })(),
+          undoWidth: (function(){ var el = bar ? bar.querySelector('[data-mobile-undo]') : null; return el ? __lrc._rectOf(el).width : null; })(),
+          redoWidth: (function(){ var el = bar ? bar.querySelector('[data-mobile-redo]') : null; return el ? __lrc._rectOf(el).width : null; })(),
           ranges: page ? page.querySelectorAll('input[type="range"]').length : -1,
           stampButtons: stampButtons,
           frame: frame,
@@ -349,11 +352,17 @@ export default async function testBN(cdp, checks) {
     )
     assert(
       checks,
-      'BN.q 页 0 顶部播放条只含 ▶ / 时间 / 撤销 / 重做；播放条 44px，列表与字级块均为扁平',
+      'BN.q 页 0 顶部播放条只含 ▶ / 时间 / 撤销 / 重做；播放条 40px、▶ 40、↶↷ 32，列表与字级块均为扁平',
       playbar.exists === true &&
         playbar.order.join(',') === 'play,time,undo,redo' &&
         playbar.barHeight !== null &&
-        Math.abs(playbar.barHeight - 44) <= 1 &&
+        Math.abs(playbar.barHeight - 40) <= 1 &&
+        playbar.playWidth !== null &&
+        Math.abs(playbar.playWidth - 40) <= 1 &&
+        playbar.undoWidth !== null &&
+        Math.abs(playbar.undoWidth - 32) <= 1 &&
+        playbar.redoWidth !== null &&
+        Math.abs(playbar.redoWidth - 32) <= 1 &&
         playbar.ranges === 0 &&
         playbar.stampButtons === 0 &&
         playbar.frame !== null &&
@@ -571,6 +580,41 @@ export default async function testBN(cdp, checks) {
         pickSecond.called === true &&
         afterPick.selected.join(',') === '0,1',
       J({ focusFirst, plainWords, pickSecond, afterPick }),
+    )
+
+    // R4：面板底色统一——面板 / 条 / 页面实心 bg-panel（#1b1e24），
+    // 时间轴卡与波形层属于画布，落到 bg-canvas（#14161a）。
+    // 375px 下 TimelineStrip 常驻（MobileWorkspace 顶部 data-column-top），
+    // 因此一次取满 7 个选择器，无需切桌面视口。
+    const surfaces = await ev(
+      cdp,
+      `(function(){
+        function bg(sel){
+          var el = document.querySelector(sel);
+          return el === null ? null : getComputedStyle(el).backgroundColor;
+        }
+        return {
+          playbar: bg('[data-mobile-playbar]'),
+          toolbar: bg('[data-mobile-toolbar]'),
+          prompter: bg('[data-prompter]'),
+          lyricsPage: bg('[data-mobile-page="lyrics"]'),
+          opPage: bg('[data-mobile-page="op"]'),
+          timeline: bg('[data-timeline-strip]'),
+          waveform: bg('[data-waveform-layer]')
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BN.v 面板 / 条 / 页面底色统一为实心 bg-panel（#1b1e24），时间轴与波形层为 bg-canvas（#14161a）',
+      surfaces.playbar === 'rgb(27, 30, 36)' &&
+        surfaces.toolbar === 'rgb(27, 30, 36)' &&
+        surfaces.prompter === 'rgb(27, 30, 36)' &&
+        surfaces.lyricsPage === 'rgb(27, 30, 36)' &&
+        surfaces.opPage === 'rgb(27, 30, 36)' &&
+        surfaces.timeline === 'rgb(20, 22, 26)' &&
+        surfaces.waveform === 'rgb(20, 22, 26)',
+      J(surfaces),
     )
   } finally {
     // 断言失败 / 抛错也必须还原桌面视口，否则后续组全部跑在手机视口里

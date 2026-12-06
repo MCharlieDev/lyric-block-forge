@@ -32,10 +32,10 @@ export function PanelFrame({
   flat = false,
   children,
 }: PanelFrameProps) {
-  // flat=false 的两串 class 与旧实现逐字符一致，保证桌面像素零变化
+  // flat=false 的结构类与旧实现逐字符一致（R4 只把底色 /50 改实心，尺寸未动）
   const outerClass = flat
     ? 'flex min-h-0 flex-col overflow-hidden'
-    : 'flex min-h-0 flex-col overflow-hidden rounded-lg border border-divider bg-panel/50'
+    : 'flex min-h-0 flex-col overflow-hidden rounded-lg border border-divider bg-panel'
   const headerClass = flat
     ? 'flex shrink-0 items-center justify-between gap-2 px-3 pb-1 pt-2'
     : 'flex shrink-0 items-center justify-between gap-2 border-b border-divider px-3 py-1.5'

@@ -490,7 +490,7 @@ export function TimelineStrip() {
       <div
         ref={setRootRef}
         data-timeline-strip
-        className="flex min-h-0 min-w-0 flex-[1.4] touch-none flex-col overflow-hidden rounded-lg border border-divider bg-panel/50"
+        className="flex min-h-0 min-w-0 flex-[1.4] touch-none flex-col overflow-hidden rounded-lg border border-divider bg-canvas"
       >
         {/*
           图层容器：横向滚动由内核 + 自绘滚动条负责，因此这里**不能**出现

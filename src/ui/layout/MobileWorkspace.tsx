@@ -232,7 +232,7 @@ export function MobileWorkspace() {
           <section
             data-mobile-page="lyrics"
             aria-hidden={page !== 'lyrics'}
-            className={`flex h-full w-full min-h-0 shrink-0 flex-col ${
+            className={`flex h-full w-full min-h-0 shrink-0 flex-col bg-panel ${
               page === 'lyrics' ? '' : 'pointer-events-none'
             }`}
           >
@@ -244,7 +244,7 @@ export function MobileWorkspace() {
           <section
             data-mobile-page="op"
             aria-hidden={page !== 'op'}
-            className={`flex h-full w-full min-h-0 shrink-0 flex-col overflow-y-auto ${
+            className={`flex h-full w-full min-h-0 shrink-0 flex-col overflow-y-auto bg-panel ${
               page === 'op' ? '' : 'pointer-events-none'
             }`}
           >

@@ -27,7 +27,7 @@ export function ActivityBar({ side, isPanelOpen, onToggle }: ActivityBarProps) {
 
   return (
     <aside
-      className={`flex min-h-0 ${ACTIVITY_BAR_WIDTH_CLASS} shrink-0 grow-0 flex-col items-center gap-1 rounded-lg border border-divider bg-panel/50 py-2`}
+      className={`flex min-h-0 ${ACTIVITY_BAR_WIDTH_CLASS} shrink-0 grow-0 flex-col items-center gap-1 rounded-lg border border-divider bg-panel py-2`}
     >
       <button
         type="button"

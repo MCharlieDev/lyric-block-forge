@@ -147,7 +147,7 @@ export function WaveformLayer() {
         : null
 
   return (
-    <div ref={containerRef} data-waveform-layer className="relative min-h-0 flex-1 bg-panel/25">
+    <div ref={containerRef} data-waveform-layer className="relative min-h-0 flex-1 bg-canvas">
       <canvas ref={canvasRef} className="block h-full w-full" />
       {/* 空状态：没有音频时在波形区正中给出唯一入口（顶栏不再重复「未加载音频」文字） */}
       {audioAsset === null ? (

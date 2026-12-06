@@ -39,7 +39,7 @@ type Popover = 'volume' | 'rate' | null
 const BUTTON_BASE =
   'select-none touch-manipulation border border-divider bg-canvas text-neutral-200 transition-colors active:bg-panel disabled:opacity-40'
 const BUTTON_CLASS = `${BUTTON_BASE} rounded-lg`
-const ROUND_BUTTON_CLASS = `${BUTTON_BASE} flex h-11 w-11 shrink-0 items-center justify-center rounded-full`
+const ROUND_BUTTON_CLASS = `${BUTTON_BASE} flex h-10 w-10 shrink-0 items-center justify-center rounded-full`
 
 /**
  * 顶排内联播放条：当前时间 + 进度滑杆 + 总时长。
@@ -98,7 +98,7 @@ export function OperationPanel() {
   return (
     <div data-operation-panel className="flex flex-col gap-3 pt-2 text-neutral-200">
       {/* 顶排：音量圆钮 + 速率圆钮 + 播放条；弹层以本行为定位锚点向下展开 */}
-      <div className="relative flex min-h-[44px] items-center gap-2">
+      <div className="relative flex min-h-[40px] items-center gap-2">
         <button
           type="button"
           data-op-action="volume"
@@ -115,7 +115,7 @@ export function OperationPanel() {
             strokeWidth={1.75}
             strokeLinecap="round"
             strokeLinejoin="round"
-            className="h-5 w-5"
+            className="h-[18px] w-[18px]"
           >
             {/* 喇叭 + 两道声波 */}
             <path d="M11 5 6.5 9H3v6h3.5L11 19z" />
