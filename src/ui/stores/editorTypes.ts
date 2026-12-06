@@ -178,6 +178,18 @@ export interface EditorState {
    */
   stampLine: (lineId: string, timeMs: number) => void
   /**
+   * 虚拟块落定：把未打轴行的虚拟起点 + 拖动位移写成真实行级时间。
+   *
+   * 与 {@link stampLine} 的差别只有一处：该行若有**未打轴的字级**，
+   * 按 `landedMs + i × WORD_CUT_DEFAULT_GAP_MS` 一并补成真实字级时间，
+   * 让虚拟卡拖动落地后与真实卡形态一致。整笔打包进同一条 `absolute`，
+   * 一次撤销即可全部回到未打轴。
+   *
+   * @param lineId 目标行 ID
+   * @param startMs 落定后的行级时间（毫秒）
+   */
+  placeVirtualLineTime: (lineId: string, startMs: number) => void
+  /**
    * 行首拖动（推土机）：把行首移到 `newStartMs`，并推平被越过的字卡。
    *
    * 行级时间是本行的绝对锚点，行首右移后，凡是时间早于新行首的字卡都会

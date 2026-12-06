@@ -26,6 +26,7 @@ import { resolveVirtualLineStarts, resolveWordVirtualTimes } from './virtualTime
 import { layoutRows, type RowLayoutItem } from './rowLayout'
 import { measureLineWidths } from './textMeasure'
 import { formatMiniTime, formatTimecode } from '../utils/format'
+import { seekPlayhead } from '../utils/editorCommands'
 import {
   beginTimePreview,
   beginTimePreviewFor,
@@ -95,7 +96,7 @@ export function LyricTrack() {
   const selectedWordIndices = useEditorStore((state) => state.selection.wordIndices)
   const setWordCursor = useEditorStore((state) => state.setWordCursor)
   const selectWordAt = useEditorStore((state) => state.selectWordAt)
-  const stampLine = useEditorStore((state) => state.stampLine)
+  const placeVirtualLineTime = useEditorStore((state) => state.placeVirtualLineTime)
   const setLineStartWithPush = useEditorStore((state) => state.setLineStartWithPush)
   const moveLinesByOffset = useEditorStore((state) => state.moveLinesByOffset)
   const nudgeWordsByOffset = useEditorStore((state) => state.nudgeWordsByOffset)
@@ -125,6 +126,20 @@ export function LyricTrack() {
    * 无修饰键时为 `null`（普通点字卡走既有的字级 / 行级语义）。
    */
   const pressedChipRef = useRef<{ lineId: string; indices: number[] } | null>(null)
+
+  /**
+   * 虚拟字卡按下待发：虚拟卡不参与拖动与落时间，因此不建拖动会话，
+   * 只在松手时按位移是否越阈值决定「是否算一次点击」。
+   * 记录按下点与虚拟起点，松手未越阈值才落游标 / seek。
+   */
+  const virtualPressRef = useRef<{
+    pointerId: number
+    lineId: string
+    indices: number[]
+    startClientX: number
+    isUntimed: boolean
+    startMs: number
+  } | null>(null)
 
   /**
    * 读取播放头当前时间。
@@ -293,6 +308,18 @@ export function LyricTrack() {
       clearLineSelection()
     }
   }, [clearLineSelection])
+
+  /**
+   * 轨道层兜底：平面层随横向滚动整体平移后，视口内的空白区域可能落在平面矩形之外
+   * （轨道底纹 / 边框），拿不到平面层的 pointerdown，`pressedOnBlockRef` 会沿用上一次
+   * 块命中而漏清选中。这里只补记「没点到块」，其余仍由平面层的事件委托处理。
+   */
+  const handleTrackPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    // 平面层内的按下由 handlePointerDown 精确记录，不在这里覆盖
+    if (planeRef.current?.contains(event.target as Node)) return
+    pressedOnBlockRef.current = false
+  }, [])
 
   /* ------------------------------------------------------------------ *
    * 拖动状态机（平面层事件委托）
@@ -533,6 +560,7 @@ export function LyricTrack() {
     dragPanPxRef.current = 0
     lastPointerXRef.current = event.clientX
     pressedChipRef.current = null
+    virtualPressRef.current = null
     const blockEl = (event.target as HTMLElement).closest<HTMLElement>('[data-lyric-block]')
     // 先在"捕获之前"记下命中：供 click 时的背景清空判定（见 pressedOnBlockRef）
     pressedOnBlockRef.current = blockEl !== null
@@ -560,10 +588,31 @@ export function LyricTrack() {
             .split(',')
             .map((value) => Number.parseInt(value, 10))
             .filter((value) => Number.isInteger(value))
-    // 虚拟字卡（`data-chip-virtual="true"`）只有排布坐标、没有真实时间：按下立即退还。
-    // `data-chip-time-ms` 留空只能挡住字级拖动，事件会继续落到块级分支把整行拖走；
-    // 这里在写游标之前返回，保证既不写 wordCursor，也不会升级成块拖动 / 落时间。
-    if (chipEl !== null && chipEl.dataset.chipVirtual === 'true') return
+    // 虚拟字卡（`data-chip-virtual="true"`）只有排布坐标、没有真实时间：
+    // 不建拖动会话、不升级整块拖动；选中语义与真实卡一致 ——
+    // 点它 = 选中该行并落游标（未打轴块同时把播放头按到虚拟起点，只 seek，不写日志）。
+    // 按下立即改选区（与真实块一致），游标 / seek 延后到松手：位移越阈值视为拖动，不落游标。
+    if (chipEl !== null && chipEl.dataset.chipVirtual === 'true') {
+      event.preventDefault()
+      if (hasModifier) {
+        applyChipModifierClick(pressedLineId, chipIndices, modifiers)
+        if (pressedLayout?.row.isUntimed === true) {
+          seekPlayhead(adapters, pressedLayout.row.startMs)
+        }
+        return
+      }
+      handleSelectBlock(pressedLineId, modifiers)
+      virtualPressRef.current = {
+        pointerId: event.pointerId,
+        lineId: pressedLineId,
+        indices: chipIndices,
+        startClientX: event.clientX,
+        isUntimed: pressedLayout?.row.isUntimed === true,
+        startMs: pressedLayout?.row.startMs ?? 0,
+      }
+      event.currentTarget.setPointerCapture(event.pointerId)
+      return
+    }
     // 多选组命中必须在写游标**之前**判定：`setWordCursor` 会把集合打回单字
     const selectionBeforePress = useEditorStore.getState().selection
     const pressedGroupIndices =
@@ -954,6 +1003,18 @@ export function LyricTrack() {
   }
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    // 虚拟字卡：未建拖动会话，松手先于会话判空处理 —— 未越阈值才算点击
+    const virtualHit = virtualPressRef.current
+    if (virtualHit !== null && virtualHit.pointerId === event.pointerId) {
+      virtualPressRef.current = null
+      if (Math.abs(event.clientX - virtualHit.startClientX) < DRAG_THRESHOLD_PX) {
+        if (virtualHit.indices.length > 0) {
+          setWordCursor(virtualHit.lineId, virtualHit.indices[0])
+        }
+        if (virtualHit.isUntimed) seekPlayhead(adapters, virtualHit.startMs)
+      }
+      return
+    }
     const session = dragRef.current
     if (session === null || session.pointerId !== event.pointerId) return
     dragRef.current = null
@@ -1063,6 +1124,13 @@ export function LyricTrack() {
           setWordCursor(session.pressedLineId, 0)
         }
       }
+      // 点虚拟块 = 把播放头按到它的虚拟起点：只 seek，不写 document / 日志
+      const pressedRow = laidOutRef.current.find(
+        (item) => item.row.line.id === session.pressedLineId,
+      )
+      if (pressedRow?.row.isUntimed === true) {
+        seekPlayhead(adapters, pressedRow.row.startMs)
+      }
       return
     }
 
@@ -1087,7 +1155,7 @@ export function LyricTrack() {
         return
       }
       endTimePreview(false)
-      stampLine(session.pressedLineId, landedMs)
+      placeVirtualLineTime(session.pressedLineId, landedMs)
       // 单块提交后把选中推进到下一可见行
       selectNextVisibleLineAfterCommit(session.pressedLineId)
       return
@@ -1163,6 +1231,11 @@ export function LyricTrack() {
 
   /** 指针被系统收回（触屏取消、窗口失焦等）：放弃本次拖动，不写日志。 */
   const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    // 虚拟字卡没有拖动会话，取消时只需丢掉待发的点击
+    if (virtualPressRef.current !== null && virtualPressRef.current.pointerId === event.pointerId) {
+      virtualPressRef.current = null
+      return
+    }
     const session = dragRef.current
     if (session === null || session.pointerId !== event.pointerId) return
     dragRef.current = null
@@ -1243,6 +1316,7 @@ export function LyricTrack() {
       className="relative shrink-0 overflow-hidden border-t border-divider bg-canvas"
       style={{ height: `${LYRIC_TRACK_HEIGHT_PX}px` }}
       onClick={handleTrackClick}
+      onPointerDown={handleTrackPointerDown}
     >
       {/* 两行静态底纹：不随横向平移移动，用来标识两条泳道 */}
       {Array.from({ length: LYRIC_ROW_COUNT }, (_, rowIndex) => (

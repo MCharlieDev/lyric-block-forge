@@ -22,7 +22,11 @@ import {
   type ReplayState,
   type WordSegment,
 } from '@core'
-import { deriveInitialWordTimes, resolveCutAnchor } from '@core/lyrics/wordTimes'
+import {
+  deriveInitialWordTimes,
+  resolveCutAnchor,
+  WORD_CUT_DEFAULT_GAP_MS,
+} from '@core/lyrics/wordTimes'
 import { createDemoSession } from './demoSession'
 import { useSettingsStore } from './settingsStore'
 import { formatDuration, formatTimecode } from '../utils/format'
@@ -502,6 +506,36 @@ export const useEditorStore = create<EditorState>()((set, get) => ({
       scope: { lineIds: [lineId], wordRefs: [], timeRange: null },
       delta: { mode: 'absolute', values: [{ lineId, wordIndex: null, timeMs: landedMs }] },
       description: `手动打轴「${text}」（${formatTimecode(landedMs)}）`,
+      baseVersion: document.version,
+    })
+    set({ log: next, replay: computeReplay(document, next) })
+  },
+
+  placeVirtualLineTime: (lineId, startMs) => {
+    if (!Number.isFinite(startMs) || startMs < 0) return
+    const { document, replay, log } = get()
+    const line = visibleLineOf(document, replay, lineId)
+    if (line === undefined) return
+    const text = effectiveLineText(document, replay, lineId)?.text ?? line.text
+    const landedMs = Math.round(startMs)
+    // 虚拟卡的视觉起点来自 resolveWordVirtualTimes（行级起点 + i × 间隔）；
+    // 落定后按同一间隔补成真实字级，已打轴的字保持原值不动。
+    const values: Array<{ lineId: string; wordIndex: number | null; timeMs: number }> = [
+      { lineId, wordIndex: null, timeMs: landedMs },
+    ]
+    const wordRefs: Array<{ lineId: string; wordIndex: number }> = []
+    line.wordTimestamps.forEach((_, wordIndex) => {
+      if (getReplayedWordTime(replay, lineId, wordIndex) !== null) return
+      wordRefs.push({ lineId, wordIndex })
+      values.push({ lineId, wordIndex, timeMs: landedMs + wordIndex * WORD_CUT_DEFAULT_GAP_MS })
+    })
+    const next = appendOperation(log, {
+      kind: 'manual-timestamp',
+      scope: { lineIds: [lineId], wordRefs, timeRange: null },
+      delta: { mode: 'absolute', values },
+      description: `虚拟块落定「${text}」（${formatTimecode(landedMs)}${
+        wordRefs.length > 0 ? `，补 ${wordRefs.length} 个字级` : ''
+      }）`,
       baseVersion: document.version,
     })
     set({ log: next, replay: computeReplay(document, next) })

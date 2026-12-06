@@ -1,7 +1,7 @@
 // harness/tests/BI.mjs — 从 run.mjs tests 区整体搬出（文件树重构 · 轮 4 · B3），函数体逐字未改。
 import { J, ev, sleep } from '../lib/cdp.mjs'
 import { assert, keyPress, mouse } from '../lib/app.mjs'
-import { setView } from '../lib/gestures.mjs'
+import { setView, viewStart } from '../lib/gestures.mjs'
 
 /**
  * BI：字级空格打轴（文本流游标）。
@@ -1185,6 +1185,330 @@ export default async function testBI(cdp, checks) {
       afWordsUndo,
       afTimesUndo,
     }),
+  )
+
+  // ---------- BI.ak：阶梯组整体越界 —— 行头随整组拉到新 min，一次撤销全回 ----------
+  // w0 = w1 = 12000（同时间阶梯组），w2 = 15000；把 [0,1] 整组向左拖 600ms
+  const l0TextAK = (await ev(cdp, '__lrc.texts()'))[0]
+  const nAK = l0TextAK.length
+  const ak1 = Math.max(1, Math.floor(nAK / 3))
+  const ak2 = Math.max(ak1 + 1, Math.floor((2 * nAK) / 3))
+  const segsAK = [
+    { start: 0, end: ak1, text: l0TextAK.slice(0, ak1) },
+    { start: ak1, end: ak2, text: l0TextAK.slice(ak1, ak2) },
+    { start: ak2, end: nAK, text: l0TextAK.slice(ak2) },
+  ]
+  await ev(
+    cdp,
+    `__lrc.store.getState().commitWordSegments(${J(l0)}, ${J(segsAK)}, { times: ${J([12000, 12000, 15000])} })`,
+  )
+  // 切分只写回放字级，行级仍是旧值；显式把行级对齐到组首，才能验证「整组越界拉行头」
+  await ev(cdp, `__lrc.store.getState().stampLine(${J(l0)}, 12000)`)
+  await ev(cdp, `__lrc.store.getState().selectLine(${J(l0)})`)
+  await ev(cdp, `__lrc.store.getState().setWordCursor(null)`)
+  const viewAK = await setView(cdp, 9700, 2600)
+  const ppmsAK = viewAK.info && viewAK.info.pixelsPerMs ? viewAK.info.pixelsPerMs : 0
+  const akChip0 = await ev(cdp, `__lrc.chipRect(${J(l0)}, 0)`)
+  const akChip1 = await ev(cdp, `__lrc.chipRect(${J(l0)}, 1)`)
+  let deltaAK = 0
+  if (akChip0 !== null && akChip1 !== null && ppmsAK > 0) {
+    // 同位阶梯组：chip1 更宽、被 chip0 压住，Ctrl 点它的右缘才能命中第二张
+    await clickChip(akChip0, 2)
+    await clickChip({ x: akChip1.left + akChip1.width - 3, y: akChip1.y }, 2)
+    const dxAK = Math.max(6, Math.round(600 * ppmsAK))
+    deltaAK = Math.round(-dxAK / ppmsAK)
+    const kx = Math.round(akChip0.x)
+    const ky = Math.round(akChip0.y)
+    await mouse(cdp, 'mousePressed', kx, ky, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', kx - dxAK, ky, { buttons: 1, button: 'left' })
+    await sleep(35)
+    await mouse(cdp, 'mouseReleased', kx - dxAK, ky, { buttons: 0 })
+    await sleep(100)
+  }
+  const akWordsAfter = await replayWordTimes(l0)
+  const akTimesAfter = await ev(cdp, `__lrc.times(${J(l0)})`)
+  const akLast = await ev(cdp, '__lrc.last()')
+  const akValues = akLast !== null && akLast.delta && Array.isArray(akLast.delta.values) ? akLast.delta.values : []
+  const akLineValue = akValues.find((value) => value.lineId === l0 && value.wordIndex === null) ?? null
+  await keyPress(cdp, 'KeyZ', 'z', 90, 2)
+  await sleep(120)
+  const akWordsUndo = await replayWordTimes(l0)
+  const akTimesUndo = await ev(cdp, `__lrc.times(${J(l0)})`)
+  assert(
+    checks,
+    'BI.ak 阶梯组整体左移 → w0/w1 同步、w2 不动、行头拉到新 min；一次 Ctrl+Z 全回',
+    Array.isArray(akWordsAfter) &&
+      deltaAK < 0 &&
+      akWordsAfter.length === 3 &&
+      akWordsAfter[0] === 12000 + deltaAK &&
+      akWordsAfter[1] === 12000 + deltaAK &&
+      akWordsAfter[2] === 15000 &&
+      Array.isArray(akTimesAfter) &&
+      akTimesAfter.length === 1 &&
+      akTimesAfter[0] === akWordsAfter[0] &&
+      akLast !== null &&
+      akLast.kind === 'word-timestamp' &&
+      akLast.delta.mode === 'absolute' &&
+      akValues.length === 3 &&
+      akLineValue !== null &&
+      akLineValue.timeMs === akWordsAfter[0] &&
+      JSON.stringify(akWordsUndo) === JSON.stringify([12000, 12000, 15000]) &&
+      JSON.stringify(akTimesUndo) === JSON.stringify([12000]),
+    JSON.stringify({ deltaAK, akWordsAfter, akTimesAfter, akValues, akWordsUndo, akTimesUndo }),
+  )
+
+  // ---------- BI.ag：点虚拟块 → 行级选中 + 游标落首字 + 播放头落虚拟起点，不写 document ----------
+  // l3 切成 2 字级后清空时间 → 成为未打轴块（虚拟起点 = 最大已打轴起点 + DEFAULT_BLOCK_MS）
+  const l1TextAG = (await ev(cdp, '__lrc.texts()'))[3]
+  const nAG = l1TextAG.length
+  const ag1 = Math.max(1, Math.floor(nAG / 2))
+  const segsAG = [
+    { start: 0, end: ag1, text: l1TextAG.slice(0, ag1) },
+    { start: ag1, end: nAG, text: l1TextAG.slice(ag1) },
+  ]
+  await ev(
+    cdp,
+    `__lrc.store.getState().commitWordSegments(${J(l3)}, ${J(segsAG)}, { times: ${J([17000, 17600])} })`,
+  )
+  await ev(cdp, `__lrc.store.getState().clearLineTime(${J(l3)})`)
+  await sleep(80)
+  /** 当前未打轴块的虚拟起点（DEFAULT_BLOCK_MS = 2500）。 */
+  const virtualStartOf = async (lineId) => {
+    const all = await ev(cdp, '__lrc.ids()')
+    let base = 0
+    let hasTimed = false
+    for (const id of all) {
+      const times = await ev(cdp, `__lrc.times(${J(id)})`)
+      if (times.length > 0) {
+        hasTimed = true
+        if (times[0] > base) base = times[0]
+      }
+    }
+    void lineId
+    return base + (hasTimed ? 1 : 0) * 2500
+  }
+  const agVirtual = await virtualStartOf(l3)
+  const viewAG = await setView(cdp, Math.max(0, agVirtual - 200), 2600)
+  const ppmsAG = viewAG.info && viewAG.info.pixelsPerMs ? viewAG.info.pixelsPerMs : 0
+  const agLogBefore = await ev(cdp, '__lrc.logLen()')
+  const agVersionBefore = await ev(cdp, '__lrc.store.getState().document.version')
+  const agBlock = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l3)});if(!b)return null;var r=b.getBoundingClientRect();return {x:Math.round(r.left+2),y:Math.round(r.top+2),virtualChips:b.querySelectorAll('[data-word-chip][data-chip-virtual="true"]').length}})()`,
+  )
+  if (agBlock !== null) {
+    await mouse(cdp, 'mousePressed', agBlock.x, agBlock.y, { buttons: 1 })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', agBlock.x, agBlock.y, { buttons: 0 })
+    await sleep(80)
+  }
+  const agSel = await ev(cdp, '__lrc.sel()')
+  const agCursor = await ev(cdp, '__lrc.wordCursor()')
+  const agPlayhead = await ev(cdp, '__lrc.store.getState().playback.playheadMs')
+  const agLogAfter = await ev(cdp, '__lrc.logLen()')
+  const agVersionAfter = await ev(cdp, '__lrc.store.getState().document.version')
+  const agTimes = await ev(cdp, `__lrc.times(${J(l3)})`)
+  assert(
+    checks,
+    'BI.ag 点虚拟块 → 选中该行 + 游标落首字 + 播放头落虚拟起点，且不写 document / 不新增日志',
+    agBlock !== null &&
+      agBlock.virtualChips === 2 &&
+      agSel.activeLineId === l3 &&
+      agSel.lineIds.includes(l3) &&
+      agCursor !== null &&
+      agCursor.lineId === l3 &&
+      agCursor.wordIndex === 0 &&
+      agPlayhead === agVirtual &&
+      Array.isArray(agTimes) &&
+      agTimes.length === 0 &&
+      agLogAfter === agLogBefore &&
+      agVersionAfter === agVersionBefore,
+    JSON.stringify({ agVirtual, ppmsAG, agBlock, agSel, agCursor, agPlayhead, agTimes, agLogBefore, agLogAfter }),
+  )
+
+  // ---------- BI.ah：虚拟卡与真实卡同一套选中态；点空白整组回落 ----------
+  const readChipState = (lineId) =>
+    ev(
+      cdp,
+      `(function(){var b=__lrc.block(${J(lineId)});if(!b)return null;var cs=b.querySelectorAll('[data-word-chip]');var c=cs[0];return c?{selected:c.hasAttribute('data-chip-selected'),cls:c.className,virtual:c.getAttribute('data-chip-virtual'),blockSelected:b.getAttribute('data-selected')}:null})()`,
+    )
+  const ahBlockSelected = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l3)});return b?b.getAttribute('data-selected'):null})()`,
+  )
+  // 点首字虚拟卡：走虚拟卡分支也要写 wordIndices，选中标记与真实卡一致
+  const ahChip0 = await ev(cdp, `__lrc.chipRect(${J(l3)}, 0)`)
+  if (ahChip0 !== null) await clickChip(ahChip0, 0)
+  const ahVirtualChip = await readChipState(l3)
+  // 真实卡：l0 重切回 4 个不同时间的字，点首字卡取同类选中样式
+  await resetFourChips()
+  await setView(cdp, 9700, 2600)
+  const ahRealChipRect = await ev(cdp, `__lrc.chipRect(${J(l0)}, 0)`)
+  if (ahRealChipRect !== null) await clickChip(ahRealChipRect, 0)
+  const ahRealChip = await readChipState(l0)
+  // 回到虚拟块视图，先点块体选中，再点另一行的空白 → 整组回落
+  await setView(cdp, Math.max(0, agVirtual - 200), 2600)
+  const ahBlockBack = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l3)});if(!b)return null;var r=b.getBoundingClientRect();return {x:Math.round(r.left+2),y:Math.round(r.top+2)}})()`,
+  )
+  if (ahBlockBack !== null) {
+    await mouse(cdp, 'mousePressed', ahBlockBack.x, ahBlockBack.y, { buttons: 1 })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', ahBlockBack.x, ahBlockBack.y, { buttons: 0 })
+    await sleep(80)
+  }
+  const ahBlank = await ev(
+    cdp,
+    `(function(){var t=document.querySelector('[data-lyric-track]');if(!t)return null;var tr=t.getBoundingClientRect();var ys=[tr.top+2,tr.bottom-2,tr.top+tr.height/2+1];for(var yi=0;yi<ys.length;yi++){for(var x=Math.round(tr.right-12);x>tr.left+12;x-=40){var el=document.elementFromPoint(x,ys[yi]);if(!el)continue;if(el.closest&&el.closest('[data-lyric-block]'))continue;if(!t.contains(el))continue;return {x:x,y:Math.round(ys[yi])}}}return null})()`,
+  )
+  if (ahBlank !== null) {
+    await mouse(cdp, 'mousePressed', ahBlank.x, ahBlank.y, { buttons: 1 })
+    await sleep(15)
+    await mouse(cdp, 'mouseReleased', ahBlank.x, ahBlank.y, { buttons: 0 })
+    await sleep(80)
+  }
+  const ahAfterBlank = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l3)});if(!b)return null;return {selected:b.getAttribute('data-selected'),chipSelected:b.querySelectorAll('[data-word-chip][data-chip-selected]').length}})()`,
+  )
+  const ahCursorAfterBlank = await ev(cdp, '__lrc.wordCursor()')
+  assert(
+    checks,
+    'BI.ah 虚拟块 data-selected=true；虚拟首字卡与真实卡同 class 且带选中标记；点空白全部回落',
+    ahBlockSelected === 'true' &&
+      ahVirtualChip !== null &&
+      ahVirtualChip.virtual === 'true' &&
+      ahVirtualChip.selected === true &&
+      ahRealChip !== null &&
+      ahRealChip.virtual === 'false' &&
+      ahRealChip.selected === true &&
+      ahVirtualChip.cls === ahRealChip.cls &&
+      ahAfterBlank !== null &&
+      ahAfterBlank.selected === 'false' &&
+      ahAfterBlank.chipSelected === 0 &&
+      ahCursorAfterBlank === null,
+    JSON.stringify({ ahBlockSelected, ahVirtualChip, ahRealChip, ahBlank, ahAfterBlank, ahCursorAfterBlank }),
+  )
+
+  // ---------- BI.ah2：拖虚拟块右移约 200ms → 行级 + null 字级一起落成真实时间 ----------
+  const ah2LogBefore = await ev(cdp, '__lrc.logLen()')
+  const ah2Block = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l3)});if(!b)return null;var r=b.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+2)}})()`,
+  )
+  let deltaAH2 = 0
+  if (ah2Block !== null && ppmsAG > 0) {
+    const dxAH2 = Math.max(6, Math.round(200 * ppmsAG))
+    deltaAH2 = Math.round(dxAH2 / ppmsAG)
+    await mouse(cdp, 'mousePressed', ah2Block.x, ah2Block.y, { buttons: 1 })
+    await sleep(25)
+    await mouse(cdp, 'mouseMoved', ah2Block.x + dxAH2, ah2Block.y, { buttons: 1, button: 'left' })
+    await sleep(35)
+    await mouse(cdp, 'mouseReleased', ah2Block.x + dxAH2, ah2Block.y, { buttons: 0 })
+    await sleep(120)
+  }
+  const ah2Times = await ev(cdp, `__lrc.times(${J(l3)})`)
+  const ah2Words = await replayWordTimes(l3)
+  const ah2Last = await ev(cdp, '__lrc.last()')
+  const ah2Values = ah2Last !== null && ah2Last.delta && Array.isArray(ah2Last.delta.values) ? ah2Last.delta.values : []
+  const ah2LogAfter = await ev(cdp, '__lrc.logLen()')
+  const ah2Landed = agVirtual + deltaAH2
+  await keyPress(cdp, 'KeyZ', 'z', 90, 2)
+  await sleep(120)
+  const ah2TimesUndo = await ev(cdp, `__lrc.times(${J(l3)})`)
+  const ah2WordsUndo = await replayWordTimes(l3)
+  // 撤销会改变内容时长，视口因此触发既有的「换音频重新铺满」自动 fit（与本轮无关）；
+  // 这里先恢复到虚拟块视图，再验证撤销后的虚拟卡数量，避免把自动 fit 误判成虚拟卡丢失。
+  await setView(cdp, Math.max(0, agVirtual - 200), 2600)
+  const ah2VirtualChipsUndo = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l3)});return b?b.querySelectorAll('[data-word-chip][data-chip-virtual="true"]').length:-1})()`,
+  )
+  assert(
+    checks,
+    'BI.ah2 拖虚拟块 +200ms → 行级与 null 字级按 200 步长落值、一条 absolute；撤销后全回虚拟卡',
+    deltaAH2 >= 195 &&
+      deltaAH2 <= 205 &&
+      ah2Times.length === 1 &&
+      Math.abs(ah2Times[0] - ah2Landed) <= 3 &&
+      ah2Words.length === 2 &&
+      ah2Words[0] === ah2Times[0] &&
+      ah2Words[1] === ah2Times[0] + 200 &&
+      ah2LogAfter === ah2LogBefore + 1 &&
+      ah2Last !== null &&
+      ah2Last.kind === 'manual-timestamp' &&
+      ah2Last.delta.mode === 'absolute' &&
+      ah2Values.length === 3 &&
+      typeof ah2Last.description === 'string' &&
+      ah2Last.description.indexOf('落定') >= 0 &&
+      ah2TimesUndo.length === 0 &&
+      ah2WordsUndo.length === 0 &&
+      ah2VirtualChipsUndo === 2,
+    JSON.stringify({ agVirtual, deltaAH2, ah2Landed, ah2Times, ah2Words, ah2Values, ah2TimesUndo, ah2WordsUndo, ah2VirtualChipsUndo, ah2LogBefore, ah2LogAfter, ah2Last }),
+  )
+
+  // ---------- BI.ai：位移 2px 的「拖」等价点击 —— 不落盘、不新增日志，只 seek ----------
+  const aiLogBefore = await ev(cdp, '__lrc.logLen()')
+  const aiBlock = await ev(
+    cdp,
+    `(function(){var b=__lrc.block(${J(l3)});if(!b)return null;var r=b.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+2)}})()`,
+  )
+  if (aiBlock !== null) {
+    await mouse(cdp, 'mousePressed', aiBlock.x, aiBlock.y, { buttons: 1 })
+    await sleep(20)
+    await mouse(cdp, 'mouseMoved', aiBlock.x + 2, aiBlock.y, { buttons: 1, button: 'left' })
+    await sleep(30)
+    await mouse(cdp, 'mouseReleased', aiBlock.x + 2, aiBlock.y, { buttons: 0 })
+    await sleep(100)
+  }
+  const aiTimes = await ev(cdp, `__lrc.times(${J(l3)})`)
+  const aiLogAfter = await ev(cdp, '__lrc.logLen()')
+  const aiPlayhead = await ev(cdp, '__lrc.store.getState().playback.playheadMs')
+  assert(
+    checks,
+    'BI.ai 位移 2px 视为点击 → 不落盘、不新增日志，播放头落虚拟起点',
+    aiBlock !== null &&
+      Array.isArray(aiTimes) &&
+      aiTimes.length === 0 &&
+      aiLogAfter === aiLogBefore &&
+      aiPlayhead === agVirtual,
+    JSON.stringify({ aiBlock, aiTimes, aiLogBefore, aiLogAfter, aiPlayhead, agVirtual }),
+  )
+
+  // ---------- BI.aj：拖真实块到视口右缘 30px 内自动滚；指针退回 100px 后停住 ----------
+  await setView(cdp, 9700, 2600)
+  const ajGeom = await ev(
+    cdp,
+    `(function(){var t=document.querySelector('[data-lyric-track]');var b=__lrc.block(${J(l0)});if(!t||!b)return null;var tr=t.getBoundingClientRect();var br=b.getBoundingClientRect();return {x:Math.round(br.left+Math.min(40,br.width/2)),y:Math.round(br.top+2),trackRight:Math.round(tr.right)}})()`,
+  )
+  const ajStart0 = await viewStart(cdp)
+  if (ajGeom !== null) {
+    await mouse(cdp, 'mousePressed', ajGeom.x, ajGeom.y, { buttons: 1 })
+    await sleep(30)
+    await mouse(cdp, 'mouseMoved', ajGeom.trackRight - 30, ajGeom.y, { buttons: 1, button: 'left' })
+    await sleep(600)
+  }
+  const ajStart1 = await viewStart(cdp)
+  if (ajGeom !== null) {
+    await mouse(cdp, 'mouseMoved', ajGeom.trackRight - 100, ajGeom.y, { buttons: 1, button: 'left' })
+    await sleep(150)
+  }
+  const ajStart2 = await viewStart(cdp)
+  await sleep(250)
+  const ajStart3 = await viewStart(cdp)
+  if (ajGeom !== null) {
+    await mouse(cdp, 'mouseReleased', ajGeom.trackRight - 100, ajGeom.y, { buttons: 0 })
+    await sleep(120)
+  }
+  assert(
+    checks,
+    'BI.aj 拖真实块贴右缘 → 视口向右平移；指针退回 100px 后不再移动',
+    ajGeom !== null &&
+      ajStart1 - ajStart0 >= 200 &&
+      Math.abs(ajStart3 - ajStart2) <= 2,
+    JSON.stringify({ ajGeom, ajStart0, ajStart1, ajStart2, ajStart3 }),
   )
 
   // BI.x 阶段二：删掉首行，使首可见行无字位 → 无选中按 ↓ 游标为 null
