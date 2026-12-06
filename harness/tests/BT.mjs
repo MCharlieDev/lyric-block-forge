@@ -4,8 +4,9 @@ import { assert } from '../lib/app.mjs'
 import { dragSheetDown } from '../lib/gestures.mjs'
 
 /**
- * 移动端操作面板：按钮集合 / 速率档位切换 / 音量互斥展开 / 工具栏置顶 / 拖到底关闭。
+ * 移动端操作页：按钮集合 / 速率档位切换 / 音量互斥展开 / 工具栏置顶 / 切回歌词页。
  *
+ * R3a 起「操作」不再打开抽屉，而是把下半部 pager 切到页 1；面板常驻 DOM。
  * 只断结构与文案（含展开层几何）：播放、打轴的真实副作用由其它组覆盖；
  * 缩放入口已随面板改版删除，旧 zoom-in / zoom-out 断言作废（正当红字）。
  */
@@ -30,7 +31,7 @@ export default async function testBT(cdp, checks) {
     await sleep(250)
 
     const opened = await clickIn('[data-mobile-toolbar] button[title="操作"]')
-    await sleep(150)
+    await sleep(250) // 切页是 CSS 过渡，等页 1 就位再断言
     const parts = await ev(
       cdp,
       `(function(){
@@ -56,7 +57,7 @@ export default async function testBT(cdp, checks) {
     )
     assert(
       checks,
-      'BT.a 点「操作」打开面板：4 方向键 / 播放 / 打轴 / 速率 / 音量圆钮 / 进度条 / 三列主区齐全（缩放已删除，旧 zoom 断言作废）',
+      'BT.a 点「操作」切到操作页：4 方向键 / 播放 / 打轴 / 速率 / 音量圆钮 / 进度条 / 三列主区齐全（缩放已删除，旧 zoom 断言作废）',
       opened.clicked === true &&
         parts.panel === true &&
         parts.actions === 8 &&
@@ -159,7 +160,9 @@ export default async function testBT(cdp, checks) {
     await clickIn('[data-op-action="rate"]')
     await sleep(120)
 
-    // 抽屉打开时，底部工具栏必须仍可点（z-60 压在抽屉 z-50 之上）
+    // 先点「日志」打开抽屉：底部工具栏必须仍可点（z-60 压在抽屉 z-50 之上）
+    const logOpen = await clickIn('[data-mobile-toolbar] button[title="日志"]')
+    await sleep(300) // 抽屉展开是 CSS 过渡，命中测试要在动画结束后做
     const toolbarHit = await ev(
       cdp,
       `(function(){
@@ -176,27 +179,41 @@ export default async function testBT(cdp, checks) {
     )
     assert(
       checks,
-      'BT.d 抽屉打开时底部工具栏仍可见，且命中测试落在工具栏内部（未被抽屉压住）',
-      toolbarHit.bar === true && toolbarHit.visible === true && toolbarHit.onTop === true,
-      J({ toolbarHit }),
+      'BT.d 日志抽屉打开时底部工具栏仍可见，且命中测试落在工具栏内部（未被抽屉压住）',
+      logOpen.clicked === true &&
+        toolbarHit.bar === true &&
+        toolbarHit.visible === true &&
+        toolbarHit.onTop === true,
+      J({ logOpen, toolbarHit }),
     )
 
-    const closed = await dragSheetDown(cdp, 500)
-    const gone = await ev(
+    // 拖到底关闭日志抽屉（无遮罩，只能拖把手）
+    await dragSheetDown(cdp, 500)
+
+    // 点「歌词」切回页 0：操作页转为 aria-hidden、抽屉已移除、操作面板仍常驻 DOM
+    const backToLyrics = await clickIn('[data-mobile-toolbar] button[title="歌词"]')
+    await sleep(250) // 切页是 CSS 过渡
+    const lyricsPage = await ev(
       cdp,
       `(function(){
+        var op = document.querySelector('[data-mobile-page="op"]');
         return {
-          panel: document.querySelector('[data-sheet-panel]') !== null,
+          sheet: document.querySelector('[data-sheet-panel]') !== null,
           backdrop: document.querySelector('[data-sheet-backdrop]') !== null,
+          opHidden: op === null ? null : op.getAttribute('aria-hidden'),
           opPanel: document.querySelector('[data-operation-panel]') !== null
         };
       })()`,
     )
     assert(
       checks,
-      'BT.c 拖到底部关闭：面板节点从 DOM 移除',
-      closed.dragged === true && gone.panel === false && gone.backdrop === false && gone.opPanel === false,
-      J({ closed, gone }),
+      'BT.c 点「歌词」切回页 0：操作页 aria-hidden=true、无抽屉、操作面板仍常驻 DOM',
+      backToLyrics.clicked === true &&
+        lyricsPage.sheet === false &&
+        lyricsPage.backdrop === false &&
+        lyricsPage.opHidden === 'true' &&
+        lyricsPage.opPanel === true,
+      J({ backToLyrics, lyricsPage }),
     )
   } finally {
     // 必须还原桌面视口，否则后续组全部跑在手机视口里

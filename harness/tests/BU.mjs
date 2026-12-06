@@ -4,7 +4,7 @@ import { assert } from '../lib/app.mjs'
 import { dragSplitter } from '../lib/gestures.mjs'
 
 /**
- * 移动端高度分割线：窄屏存在 / 初始 58% / 拖拽实时改高度 / 双向 20% 夹紧 / 桌面不渲染。
+ * 移动端高度分割线：窄屏存在 / 初始 50% / 拖拽实时改高度 / 双侧 35–70 夹紧 / 桌面不渲染。
  *
  * 视口与 BS / BT 一致（375x667）。所有高度都换算成主内容列（`section`）高度的
  * 比例断言——分割线只在本列内部重新分配高度，用屏幕高度算会引入 header /
@@ -14,37 +14,33 @@ export default async function testBU(cdp, checks) {
   const NARROW = { width: 375, height: 667, deviceScaleFactor: 1, mobile: true }
   const DESKTOP = { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }
 
-  /** 读一次几何：上区 / 主内容列 / 歌词面板高度，以及分割线是否存在。 */
+  /** 读一次几何：上区 / 主内容列 / 下半部 pager 高度，以及分割线是否存在。 */
   const readGeom = () =>
     ev(
       cdp,
       `(function(){
         var top = document.querySelector('[data-column-top]');
         var splitter = document.querySelector('[data-column-splitter]');
+        var pager = document.querySelector('[data-mobile-pager]');
         var section = top === null ? null : top.parentElement;
-        var h2s = document.querySelectorAll('h2');
-        var panel = null;
-        for (var i = 0; i < h2s.length; i++) {
-          if ((h2s[i].textContent || '').trim() === '歌词块') {
-            // PanelFrame 根节点是 div，header 的父节点即面板根
-            panel = h2s[i].closest('header').parentElement;
-            break;
-          }
-        }
         return {
           hasTop: top !== null,
           topH: top === null ? null : top.getBoundingClientRect().height,
           sectionH: section === null ? null : section.clientHeight,
-          panelH: panel === null ? null : panel.getBoundingClientRect().height,
+          pagerH: pager === null ? null : pager.getBoundingClientRect().height,
           hasSplitter: splitter !== null,
           splitterH: splitter === null ? 0 : splitter.getBoundingClientRect().height
         };
       })()`,
     )
 
+  // 测试卫生：清掉上一次运行残留的画布比例（此刻仍在桌面视口、MobileWorkspace
+  // 未挂载），保证下面的初始占比断言从 0.5 起算，而不是继承历史拖拽值。
+  await ev(cdp, `localStorage.removeItem('lrc.mobile.canvasRatio')`)
+
   try {
     await cdp.send('Emulation.setDeviceMetricsOverride', NARROW)
-    // 等 matchMedia change → React 换成窄屏结构（播放条入列 + 分割线）
+    // 等 matchMedia change → React 换成窄屏结构（画布 + 分割线 + 双页 pager）
     await sleep(250)
 
     const initial = await readGeom()
@@ -58,8 +54,8 @@ export default async function testBU(cdp, checks) {
     const ratio0 = initial.topH / initial.sectionH
     assert(
       checks,
-      'BU.c 初始上区占比 ≈ 58%（±0.05）',
-      Math.abs(ratio0 - 0.58) <= 0.05,
+      'BU.c 初始上区占比 ≈ 50%（±0.05）',
+      Math.abs(ratio0 - 0.5) <= 0.05,
       J({ topH: initial.topH, sectionH: initial.sectionH, ratio: Math.round(ratio0 * 1000) / 1000 }),
     )
 
@@ -78,23 +74,26 @@ export default async function testBU(cdp, checks) {
     let up = null
     for (let i = 0; i < 3; i += 1) up = await dragSplitter(cdp, -240)
     const afterUp = await readGeom()
-    // 向下猛拖：同样连拖三次，验证下区仍保留 20%
+    // 向下猛拖：同样连拖三次，验证下半部 pager 仍保留 30% 减固定 chrome
     for (let i = 0; i < 3; i += 1) await dragSplitter(cdp, 240)
     const afterMax = await readGeom()
-    const minH = afterUp.sectionH * 0.2
-    const panelLimit = afterMax.sectionH * 0.2
+    const minH = afterUp.sectionH * 0.35
+    // 上区锁 0.7H 且上限减去 extras（分割线 12 + 两段 gap 8）后，
+    // pager 高度 = 0.3H − 52；这里留 8px 容差覆盖亚像素与边框取整。
+    const pagerLimit = afterMax.sectionH * 0.3 - 52
     assert(
       checks,
-      'BU.e 双向猛拖：上区锁在 20%，歌词面板也保留 ≥ 20%（±8）',
+      'BU.e 双向猛拖：上区锁 35%，下半部 pager 保留 30% 减固定 chrome（±8）',
       up !== null &&
         up.dragged === true &&
         Math.abs(afterUp.topH - minH) <= 8 &&
-        afterMax.panelH >= panelLimit - 8,
+        afterMax.pagerH !== null &&
+        afterMax.pagerH >= pagerLimit - 8,
       J({
         upTopH: Math.round(afterUp.topH * 100) / 100,
         minH: Math.round(minH * 100) / 100,
-        panelH: Math.round(afterMax.panelH * 100) / 100,
-        panelLimit: Math.round(panelLimit * 100) / 100,
+        pagerH: Math.round(afterMax.pagerH * 100) / 100,
+        pagerLimit: Math.round(pagerLimit * 100) / 100,
       }),
     )
 
@@ -125,5 +124,7 @@ export default async function testBU(cdp, checks) {
     // 必须还原桌面视口，否则后续组全部跑在手机视口里
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
     await sleep(100)
+    // 二次清理：本轮拖拽已把新比例写回存储，不能留给下一次运行
+    await ev(cdp, `localStorage.removeItem('lrc.mobile.canvasRatio')`)
   }
 }

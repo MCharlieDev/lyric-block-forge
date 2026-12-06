@@ -457,52 +457,57 @@ export default async function testBV(cdp, checks) {
 
     await clickToolbar('操作')
     await waitFor(
-      `document.querySelector('[data-operation-panel]') !== null && document.querySelector('[data-log-variant="sheet"]') === null`,
+      `(function(){
+        var op = document.querySelector('[data-mobile-page="op"]');
+        return op !== null &&
+          op.getAttribute('aria-hidden') === 'false' &&
+          document.querySelector('[data-log-variant="sheet"]') === null;
+      })()`,
       2000,
-      '操作抽屉替换日志抽屉',
+      '切到操作页并关闭日志抽屉',
     )
     const switched = await ev(
       cdp,
       `(function(){
+        var op = document.querySelector('[data-mobile-page="op"]');
         return {
           logGone: document.querySelector('[data-log-variant="sheet"]') === null,
           opPanel: document.querySelector('[data-operation-panel]') !== null,
+          opVisible: op !== null && op.getAttribute('aria-hidden') === 'false',
           sheets: document.querySelectorAll('[data-sheet-panel]').length
         };
       })()`,
     )
     assert(
       checks,
-      'BV.g 底栏按钮二次点击收起：再点日志移除面板 / 第三次重开仍全展开（top 误差 <=1px）/ 日志开着点操作只留操作面板',
+      'BV.g 底栏按钮二次点击收起：再点日志移除面板 / 第三次重开仍全展开（top 误差 <=1px）/ 日志开着点操作：抽屉关闭并切到页 1',
       firstTop !== null &&
         closedByButton === true &&
         reopenedTop !== null &&
         Math.abs(reopenedTop - firstTop) <= 1 &&
         switched.logGone === true &&
         switched.opPanel === true &&
-        switched.sheets === 1,
+        switched.opVisible === true &&
+        switched.sheets === 0,
       J({ firstTop, closedByButton, reopenedTop, switched }),
     )
 
-    // BV.t：操作弹窗「药丸底边 → 顶排按钮顶边」= 12px（±2）
-    await sleep(350) // 抽屉展开是 CSS 过渡，位置必须在动画结束后取样
-    const opGap = await ev(
+    // BV.t：口径迁移——操作面板不再走抽屉，操作页里没有药丸把手；
+    // 12px 抽屉间距契约由 BV.u 在日志抽屉继续覆盖，这里改锁 R2 落地的
+    // [data-operation-panel] 根 paddingTop（Tailwind pt-2 = 8px）。
+    const opPad = await ev(
       cdp,
       `(function(){
-         var handle = document.querySelector('[data-sheet-handle]');
-         var pill = handle === null ? null : handle.firstElementChild;
-         var btn = document.querySelector('[data-operation-panel] [data-op-action="volume"]');
-         if (pill === null || btn === null) return null;
-         var p = pill.getBoundingClientRect();
-         var b = btn.getBoundingClientRect();
-         return { gap: b.top - p.bottom, pillBottom: p.bottom, buttonTop: b.top };
-       })()`,
+        var panel = document.querySelector('[data-operation-panel]');
+        if (panel === null) return null;
+        return { paddingTop: getComputedStyle(panel).paddingTop };
+      })()`,
     )
     assert(
       checks,
-      'BV.t 操作弹窗药丸底边 → 顶排按钮顶边 = 12px（10~14）',
-      opGap !== null && opGap.gap >= 10 && opGap.gap <= 14,
-      J(opGap),
+      'BV.t 操作页面板根 paddingTop = 8px（pt-2 契约；12px 抽屉间距由 BV.u 覆盖）',
+      opPad !== null && opPad.paddingTop === '8px',
+      J(opPad),
     )
 
     // BV.j / BV.k：槽位裁切 —— 下滑超出可用区的部分被槽位裁掉，可见底边永不越过工具栏顶边
@@ -546,7 +551,8 @@ export default async function testBV(cdp, checks) {
         })()`,
       )
 
-    // 从「操作」抽屉切回日志抽屉（defaultStop = full），取得全展开基准
+    // BV.g 已切到操作页且日志抽屉已关；这里重新打开日志抽屉（defaultStop = full），
+    // 取得全展开基准
     await ev(
       cdp,
       `(function(){
@@ -642,6 +648,12 @@ export default async function testBV(cdp, checks) {
       )
       await waitFor(`document.querySelector('[data-sheet-panel]') === null`, 2000, '抽屉收起')
     }
+    // R3a 起「操作」是切页而不是弹抽屉：点歌词行前必须先把 pager 切回页 0，
+    // 否则页 0 处于 aria-hidden + pointer-events-none，行元素点不中。
+    const goLyricsPage = async () => {
+      await clickToolbar('歌词')
+      await sleep(250) // 切页是 CSS 过渡，等页 0 就位再取行坐标
+    }
     // 歌词列表行的点击点：按 visibleIds 下标定位；行可能被滚出可视区，先滚动居中
     const lyricRowPoint = async (lineId, visibleList) => {
       const index = visibleList.indexOf(lineId)
@@ -729,6 +741,7 @@ export default async function testBV(cdp, checks) {
 
     // BV.l：有字级行，游标停在第 2 字 → 只打该字；行级逐项不变；游标按规则顺延
     await closeAnySheet()
+    await goLyricsPage()
     const rowL = await clickLyricRow(sl0, visibleForStamp)
     const cursorAfterRowL = await ev(cdp, '__lrc.wordCursor()')
     // 新不变量：行级 = min(全部字级)。demo 基线行首 12120 > 首字 12008，
@@ -790,6 +803,7 @@ export default async function testBV(cdp, checks) {
 
     // BV.m：有字级行但游标为空 → 从首字开始；行级逐项不变
     await closeAnySheet()
+    await goLyricsPage()
     const rowM = await clickLyricRow(sl0, visibleForStamp)
     const selMBefore = await ev(cdp, '__lrc.sel()')
     const timesMBefore = await ev(cdp, `__lrc.times(${J(sl0)})`)
@@ -828,6 +842,7 @@ export default async function testBV(cdp, checks) {
 
     // BV.n：无字级行 → 完全走行级路径（时间 +1、值为播放头、选区跳到下一可见行）
     await closeAnySheet()
+    await goLyricsPage()
     const rowN = await clickLyricRow(sl1, visibleForStamp)
     const selNBefore = await ev(cdp, '__lrc.sel()')
     // 先把行级清空：manual-timestamp 的 absolute 写 index 0（覆盖，不追加），

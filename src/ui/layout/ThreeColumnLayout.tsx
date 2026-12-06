@@ -3,7 +3,7 @@ import { PlaybackBar } from '../components/PlaybackBar'
 import { useSettingsStore } from '../stores/settingsStore'
 import { ActivityBar } from './ActivityBar'
 import { LeftColumn } from './LeftColumn'
-import { MobileToolbar } from './MobileToolbar'
+import { MobileWorkspace } from './MobileWorkspace'
 import { RightSidebar } from './RightSidebar'
 
 /**
@@ -39,8 +39,8 @@ import { RightSidebar } from './RightSidebar'
 const WIDE_VIEWPORT_QUERY = '(min-width: 1100px)'
 
 /**
- * 窄视口查询：命中时整页按移动端结构渲染——隐藏活动栏与右侧面板，
- * 并把播放条移入主内容列（波形下方、歌词列表上方），把屏幕最底部让出来。
+ * 窄视口查询：命中时整页换成移动端工作区（`MobileWorkspace`）——
+ * 隐藏活动栏与右侧面板，画布常驻，底栏三键（日志 / 歌词 / 操作）。
  *
  * 与 `WIDE_VIEWPORT_QUERY` 是两个独立闸门：前者管「右栏开合」，
  * 本项管「结构是否切换成移动端」，互不覆盖。
@@ -51,7 +51,7 @@ export function ThreeColumnLayout() {
   const [isCollapsed, setIsCollapsed] = useState(
     () => !window.matchMedia(WIDE_VIEWPORT_QUERY).matches,
   )
-  // 窄视口：结构切换（播放条入列 + 隐藏活动栏）。只决定渲染与否，
+  // 窄视口：结构切换（换成 MobileWorkspace + 隐藏活动栏）。只决定渲染与否，
   // 不做 CSS 双份渲染，避免 `[data-volume-control]` 重名。
   const [isNarrow, setIsNarrow] = useState(
     () => window.matchMedia(NARROW_VIEWPORT_QUERY).matches,
@@ -70,7 +70,7 @@ export function ThreeColumnLayout() {
     return () => query.removeEventListener('change', handleChange)
   }, [])
 
-  // 窄视口闸门：跟随断点变化切换结构（播放条入列 / 隐藏活动栏）
+  // 窄视口闸门：跟随断点变化切换结构（移动端工作区 / 桌面三栏）
   useEffect(() => {
     const query = window.matchMedia(NARROW_VIEWPORT_QUERY)
     const handleChange = (event: MediaQueryListEvent): void => setIsNarrow(event.matches)
@@ -89,29 +89,25 @@ export function ThreeColumnLayout() {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden bg-canvas p-1 md:gap-3 md:p-3">
       <div className="flex min-h-0 min-w-0 flex-1 gap-3">
-        {sidebarPosition === 'left' ? (
+        {isNarrow ? (
+          // 窄屏：画布常驻 + 分割线 + 双页横滑 + 三键底栏，整体由 MobileWorkspace 承担
+          <MobileWorkspace />
+        ) : sidebarPosition === 'left' ? (
           <>
-            {!isNarrow && (
-              <ActivityBar side="left" isPanelOpen={!isCollapsed} onToggle={handleToggle} />
-            )}
-            {!isNarrow && !isCollapsed && <RightSidebar />}
-            <LeftColumn showPlaybackBar={isNarrow} />
+            <ActivityBar side="left" isPanelOpen={!isCollapsed} onToggle={handleToggle} />
+            {!isCollapsed && <RightSidebar />}
+            <LeftColumn />
           </>
         ) : (
           <>
-            <LeftColumn showPlaybackBar={isNarrow} />
-            {!isNarrow && !isCollapsed && <RightSidebar />}
-            {!isNarrow && (
-              <ActivityBar side="right" isPanelOpen={!isCollapsed} onToggle={handleToggle} />
-            )}
+            <LeftColumn />
+            {!isCollapsed && <RightSidebar />}
+            <ActivityBar side="right" isPanelOpen={!isCollapsed} onToggle={handleToggle} />
           </>
         )}
       </div>
 
-      {/* 窄视口：底部常驻工具栏（流内子项，压缩主行高度而非悬浮覆盖） */}
-      {isNarrow && <MobileToolbar />}
-
-      {/* 底部：播放控制，位于最外层 padding 之内；窄视口时改由 LeftColumn 内部渲染 */}
+      {/* 底部：播放控制，位于最外层 padding 之内；窄视口时由 MobileWorkspace 页 0 承担 */}
       {!isNarrow && (
         <footer className="shrink-0">
           <PlaybackBar />

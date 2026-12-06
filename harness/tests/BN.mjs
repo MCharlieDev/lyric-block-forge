@@ -190,8 +190,8 @@ export default async function testBN(cdp, checks) {
     )
     assert(
       checks,
-      'BN.k 窄屏渲染底部工具栏且两个按钮可见',
-      narrowToolbar.visible === true && narrowToolbar.buttons === 2,
+      'BN.k 窄屏渲染底部工具栏且三个按钮可见',
+      narrowToolbar.visible === true && narrowToolbar.buttons === 3,
       J(narrowToolbar),
     )
     // 根节点 p-1（4px）把底栏从视口底缘托起，故留 5px 容差
@@ -200,6 +200,25 @@ export default async function testBN(cdp, checks) {
       'BN.m 底部工具栏贴近视口底缘（含根节点 4px 留白）',
       narrowToolbar.bottom !== null && Math.abs(narrowToolbar.innerHeight - narrowToolbar.bottom) <= 5,
       J(narrowToolbar),
+    )
+
+    // R3a：下半部为双页 pager，初始停页 0（歌词）。
+    const initialPages = await ev(
+      cdp,
+      `(function(){
+        var lyrics = document.querySelector('[data-mobile-page="lyrics"]');
+        var op = document.querySelector('[data-mobile-page="op"]');
+        return {
+          lyrics: lyrics === null ? null : lyrics.getAttribute('aria-hidden'),
+          op: op === null ? null : op.getAttribute('aria-hidden')
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BN.p 初始停在页 0（歌词页 aria-hidden=false，操作页 aria-hidden=true）',
+      initialPages.lyrics === 'false' && initialPages.op === 'true',
+      J(initialPages),
     )
 
     // 占位反馈：点击后由全局 ToastHost 渲染 role=status，文案在卡片内。
@@ -246,27 +265,31 @@ export default async function testBN(cdp, checks) {
     await dragSheetDown(cdp, 500)
 
     const actionFeedback = await clickToolbarButton('操作')
-    const opSheet = await ev(
+    const opPage = await ev(
       cdp,
       `(function(){
+        var op = document.querySelector('[data-mobile-page="op"]');
         return {
-          panel: document.querySelector('[data-sheet-panel]') !== null,
+          sheet: document.querySelector('[data-sheet-panel]') !== null,
           backdrop: document.querySelector('[data-sheet-backdrop]') !== null,
+          opAria: op === null ? null : op.getAttribute('aria-hidden'),
           opPanel: document.querySelector('[data-operation-panel]') !== null
         };
       })()`,
     )
     assert(
       checks,
-      'BN.o 点「操作」打开操作面板（面板出现、无遮罩）',
+      'BN.o 点「操作」切到操作页（无抽屉、页 1 aria-hidden=false、操作面板常驻）',
       actionFeedback.clicked.clicked === true &&
-        opSheet.panel === true &&
-        opSheet.backdrop === false &&
-        opSheet.opPanel === true,
-      J({ clicked: actionFeedback.clicked, opSheet }),
+        opPage.sheet === false &&
+        opPage.backdrop === false &&
+        opPage.opAria === 'false' &&
+        opPage.opPanel === true,
+      J({ clicked: actionFeedback.clicked, opPage }),
     )
-    // 关掉抽屉，避免面板干扰后续断言
-    await dragSheetDown(cdp, 500)
+    // 切回页 0，避免切页状态影响 finally 的桌面断言
+    await clickToolbarButton('歌词')
+    await sleep(200)
   } finally {
     // 断言失败 / 抛错也必须还原桌面视口，否则后续组全部跑在手机视口里
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
