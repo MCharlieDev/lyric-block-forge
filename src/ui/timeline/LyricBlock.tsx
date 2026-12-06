@@ -175,8 +175,8 @@ export function LyricBlock({
       data-drag-handle={isDegraded ? '' : undefined}
       // 供轨道事件委托定位具体行（拖动 / 点选都靠它取行 ID）
       data-line-id={line.id}
-      // 选中探针：真实块与虚拟块同口径（虚拟块也参与行级选中）
-      data-selected={isActive || inSelection ? 'true' : 'false'}
+      // 选中探针：真实块与虚拟块同口径（虚拟块也参与行级选中；'1'/'0' 编码）
+      data-selected={isActive || inSelection ? '1' : '0'}
       title={`${line.text}${isUntimed ? '（未打轴）' : ` · ${formatTimecode(startMs)}`}`}
       className={`absolute flex cursor-grab ${
         mode === 'word' ? 'flex-row items-stretch px-0' : 'flex-col justify-center px-1.5'

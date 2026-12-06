@@ -1331,7 +1331,7 @@ export default async function testBI(cdp, checks) {
   const readChipState = (lineId) =>
     ev(
       cdp,
-      `(function(){var b=__lrc.block(${J(lineId)});if(!b)return null;var cs=b.querySelectorAll('[data-word-chip]');var c=cs[0];return c?{selected:c.hasAttribute('data-chip-selected'),cls:c.className,virtual:c.getAttribute('data-chip-virtual'),blockSelected:b.getAttribute('data-selected')}:null})()`,
+      `(function(){var b=__lrc.block(${J(lineId)});if(!b)return null;var cs=b.querySelectorAll('[data-word-chip]');var c=cs[0];return c?{selected:c.getAttribute('data-chip-selected'),cls:c.className,virtual:c.getAttribute('data-chip-virtual'),blockSelected:b.getAttribute('data-selected')}:null})()`,
     )
   const ahBlockSelected = await ev(
     cdp,
@@ -1376,17 +1376,17 @@ export default async function testBI(cdp, checks) {
   const ahCursorAfterBlank = await ev(cdp, '__lrc.wordCursor()')
   assert(
     checks,
-    'BI.ah 虚拟块 data-selected=true；虚拟首字卡与真实卡同 class 且带选中标记；点空白全部回落',
-    ahBlockSelected === 'true' &&
+    'BI.ah 虚拟块 data-selected=1；虚拟首字卡与真实卡同 class 且带选中标记；点空白全部回落',
+    ahBlockSelected === '1' &&
       ahVirtualChip !== null &&
       ahVirtualChip.virtual === 'true' &&
-      ahVirtualChip.selected === true &&
+      ahVirtualChip.selected === '1' &&
       ahRealChip !== null &&
       ahRealChip.virtual === 'false' &&
-      ahRealChip.selected === true &&
+      ahRealChip.selected === '1' &&
       ahVirtualChip.cls === ahRealChip.cls &&
       ahAfterBlank !== null &&
-      ahAfterBlank.selected === 'false' &&
+      ahAfterBlank.selected === '0' &&
       ahAfterBlank.chipSelected === 0 &&
       ahCursorAfterBlank === null,
     JSON.stringify({ ahBlockSelected, ahVirtualChip, ahRealChip, ahBlank, ahAfterBlank, ahCursorAfterBlank }),
