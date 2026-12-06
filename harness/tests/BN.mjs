@@ -442,6 +442,136 @@ export default async function testBN(cdp, checks) {
         afterRedo,
       }),
     )
+
+    // R3c：提词区——固定 96px、三行上下文跟随 activeLineId。
+    await clickToolbarButton('操作')
+    await sleep(250)
+    const focusSecond = await ev(
+      cdp,
+      `(function(){
+        var rows = document.querySelectorAll('[data-mobile-page="lyrics"] [data-line-row]');
+        var id = rows.length > 1 ? rows[1].getAttribute('data-line-row') : null;
+        if (id !== null) __lrc.store.getState().selectLine(id);
+        return { id: id, count: rows.length };
+      })()`,
+    )
+    await sleep(200)
+    const prompter = await ev(
+      cdp,
+      `(function(){
+        var page = document.querySelector('[data-mobile-page="op"]');
+        var el = page ? page.querySelector('[data-prompter]') : null;
+        var rows = el ? el.querySelectorAll('[data-prompter-line]') : [];
+        var order = [];
+        for (var i = 0; i < rows.length; i++) order.push(rows[i].getAttribute('data-prompter-line'));
+        var cur = el ? el.querySelector('[data-prompter-line="current"]') : null;
+        var panel = page ? page.querySelector('[data-operation-panel]') : null;
+        return {
+          exists: el !== null,
+          height: el !== null ? __lrc._rectOf(el).height : null,
+          order: order,
+          currentText: cur ? (cur.textContent || '').trim() : null,
+          prompterTop: el !== null ? __lrc._rectOf(el).top : null,
+          panelTop: panel !== null ? __lrc._rectOf(panel).top : null
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BN.s 操作页顶部提词区 96px，三行顺序 prev/current/next，当前行跟随 activeLineId',
+      focusSecond.id !== null &&
+        prompter.exists === true &&
+        prompter.height !== null &&
+        Math.abs(prompter.height - 96) <= 1 &&
+        prompter.order.join(',') === 'prev,current,next' &&
+        prompter.currentText !== null &&
+        prompter.currentText.indexOf('我把名字写在车窗上') >= 0 &&
+        prompter.prompterTop !== null &&
+        prompter.panelTop !== null &&
+        prompter.prompterTop < prompter.panelTop,
+      J({ focusSecond, prompter }),
+    )
+
+    // R3c：无字级的行不渲染字块；已打轴标志在滚动容器外（行容器第二子节点）。
+    const promptNoWords = await ev(
+      cdp,
+      `(function(){
+        var cur = document.querySelector('[data-mobile-page="op"] [data-prompter-line="current"]');
+        if (cur === null) return { exists: false };
+        var badge = cur.querySelector('[data-prompter-stamped]');
+        var scroll = cur.querySelector('[data-prompter-scroll]');
+        return {
+          exists: true,
+          words: cur.querySelectorAll('[data-prompter-word]').length,
+          badge: badge !== null,
+          badgeIsSecond: badge !== null && cur.children[1] === badge,
+          badgeInScroll: badge !== null && badge.closest('[data-prompter-scroll]') !== null,
+          scrollX: scroll !== null ? getComputedStyle(scroll).overflowX : null
+        };
+      })()`,
+    )
+    assert(
+      checks,
+      'BN.t 无字级行的当前句不渲染字块；已打轴标志在滚动区外且可横滚',
+      promptNoWords.exists === true &&
+        promptNoWords.words === 0 &&
+        promptNoWords.badge === true &&
+        promptNoWords.badgeIsSecond === true &&
+        promptNoWords.badgeInScroll === false &&
+        promptNoWords.scrollX === 'auto',
+      J(promptNoWords),
+    )
+
+    // R3c：有字级行按 wordTimestamps 切块；普通点选不高亮，选中字块才高亮。
+    const focusFirst = await ev(
+      cdp,
+      `(function(){
+        var rows = document.querySelectorAll('[data-mobile-page="lyrics"] [data-line-row]');
+        var id = rows.length > 0 ? rows[0].getAttribute('data-line-row') : null;
+        if (id !== null) __lrc.store.getState().selectLine(id);
+        return { id: id };
+      })()`,
+    )
+    await sleep(200)
+    const readPromptWords = async () =>
+      ev(
+        cdp,
+        `(function(){
+          var cur = document.querySelector('[data-mobile-page="op"] [data-prompter-line="current"]');
+          if (cur === null) return { exists: false, texts: [], selected: [] };
+          var blocks = cur.querySelectorAll('[data-prompter-word]');
+          var texts = [];
+          var selected = [];
+          for (var i = 0; i < blocks.length; i++) {
+            texts.push((blocks[i].textContent || '').trim());
+            selected.push(blocks[i].getAttribute('data-selected'));
+          }
+          return { exists: true, texts: texts, selected: selected };
+        })()`,
+      )
+    const plainWords = await readPromptWords()
+    const pickSecond = await ev(
+      cdp,
+      `(function(){
+        var id = ${JSON.stringify(focusFirst.id)};
+        if (id === null) return { called: false };
+        __lrc.store.getState().selectWordAt(id, 1);
+        return { called: true };
+      })()`,
+    )
+    await sleep(200)
+    const afterPick = await readPromptWords()
+    assert(
+      checks,
+      'BN.u 有字级行的当前句按 wordTimestamps 切块，普通点选无高亮、选中字块高亮',
+      focusFirst.id !== null &&
+        plainWords.exists === true &&
+        plainWords.texts.join('|') === '夜色渐深|风穿过长街' &&
+        plainWords.selected.join(',') === 'false,false' &&
+        pickSecond.called === true &&
+        afterPick.selected.join(',') === 'false,true',
+      J({ focusFirst, plainWords, pickSecond, afterPick }),
+    )
   } finally {
     // 断言失败 / 抛错也必须还原桌面视口，否则后续组全部跑在手机视口里
     await cdp.send('Emulation.setDeviceMetricsOverride', DESKTOP)
@@ -462,6 +592,7 @@ export default async function testBN(cdp, checks) {
           count: vols.length,
           hasFooterBar: bar !== null,
           mobileBars: document.querySelectorAll('[data-mobile-playbar]').length,
+          prompters: document.querySelectorAll('[data-prompter]').length,
           bottom: r ? r.bottom : null,
           innerHeight: window.innerHeight
         };
@@ -473,6 +604,7 @@ export default async function testBN(cdp, checks) {
       back.count === 1 &&
         back.hasFooterBar === true &&
         back.mobileBars === 0 &&
+        back.prompters === 0 &&
         back.bottom !== null &&
         Math.abs(back.innerHeight - back.bottom) <= 20,
       J(back),

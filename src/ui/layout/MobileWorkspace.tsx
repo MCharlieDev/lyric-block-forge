@@ -5,6 +5,7 @@ import { OperationPanel } from '../components/OperationPanel'
 import { TimelineStrip } from '../timeline/TimelineStrip'
 import { MobilePlaybackBar } from './MobilePlaybackBar'
 import { MobileToolbar } from './MobileToolbar'
+import { Prompter } from './Prompter'
 import type { MobilePage } from './MobileToolbar'
 
 /** 画布占比的持久化键：只存比例，旋转 / 改窗口后按比例自然保持。 */
@@ -247,6 +248,8 @@ export function MobileWorkspace() {
               page === 'op' ? '' : 'pointer-events-none'
             }`}
           >
+            {/* 提词区固定在页顶，不随下方操作区滚动 */}
+            <Prompter />
             <OperationPanel />
           </section>
         </div>
